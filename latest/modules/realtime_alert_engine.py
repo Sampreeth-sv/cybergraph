@@ -15,7 +15,6 @@ from config.risk_thresholds import (
     XGB_PROB_LOW,
 )
 
-from modules.attack_path_predictor import AttackPathPredictor
 from modules.explainable_graph_ai import ExplainableGraphAI
 from modules.firewall_response_executor import FirewallResponseExecutor
 from modules.attack_journey_engine import AttackJourneyEngine
@@ -30,7 +29,6 @@ class RealtimeAlertEngine:
 
     def __init__(self, enable_real_blocking=False, bari_engine=None):
         self.enable_real_blocking = enable_real_blocking
-        self.predictor = AttackPathPredictor(risk_threshold=0.50)
         self.xai = ExplainableGraphAI()
         self.fw_executor = FirewallResponseExecutor(
             enable_real_blocking=enable_real_blocking
@@ -64,7 +62,6 @@ class RealtimeAlertEngine:
             return {
                 "status": "XAI_UNAVAILABLE",
                 "message": "XAI explanation unavailable; alert processing continued.",
-                "error": str(exc),
             }
 
     def process_flow_eval(
@@ -230,26 +227,8 @@ class RealtimeAlertEngine:
     port=dst_port,
 )
 
-        attack_paths = []
-
-        if snapshot is not None:
-            attack_paths = self.predictor.predict_attack_paths(
-                snapshot,
-                top_k_paths=1,
-            )
-
         dst_node_label = f"{node_type_resolver(dst_ip)}:{dst_ip}" if node_type_resolver else f"EXTERNAL:{dst_ip}"
-        bipartite_chain = (
-            attack_paths[0]["bipartite_attack_chain"]
-            if attack_paths
-            else [
-                host_id,
-                service_id,
-                dst_node_label,
-                "SERVICE:80/6",
-                "EXTERNAL:10.40.85.10",
-            ]
-        )
+        bipartite_chain = [host_id, service_id, dst_node_label]
 
         return {
             "level": "Level 3 — High Risk",

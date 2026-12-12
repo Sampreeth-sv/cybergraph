@@ -90,8 +90,13 @@ class FeatureSchemaValidator:
         # for offline dataset compatibility (dataset rows have IPV4_SRC_ADDR but no _src_ip).
         src_ip = str(live_flow_dict.get("_src_ip", live_flow_dict.get("IPV4_SRC_ADDR", "192.168.1.10")))
         dst_ip = str(live_flow_dict.get("_dst_ip", live_flow_dict.get("IPV4_DST_ADDR", "10.40.182.1")))
-        dst_port = int(live_flow_dict.get("_dst_port", live_flow_dict.get("L4_DST_PORT", 80)))
-        protocol = int(live_flow_dict.get("PROTOCOL", 6))
+        dst_port = int(float(live_flow_dict.get("_dst_port", live_flow_dict.get("L4_DST_PORT", 80))))
+        raw_proto = live_flow_dict.get("PROTOCOL", live_flow_dict.get("_protocol", 6))
+        if isinstance(raw_proto, str):
+            proto_map = {"TCP": 6, "UDP": 17, "ICMP": 1, "ICMPV6": 58, "IGMP": 2, "GRE": 47, "ESP": 50}
+            protocol = proto_map.get(raw_proto.strip().upper(), 6) if not raw_proto.strip().isdigit() else int(raw_proto.strip())
+        else:
+            protocol = int(float(raw_proto))
         byte_cnt = float(live_flow_dict.get("IN_BYTES", 100.0))
         pkt_cnt = float(live_flow_dict.get("IN_PKTS", 2.0))
         duration = float(live_flow_dict.get("FLOW_DURATION_MILLISECONDS", 1.0))

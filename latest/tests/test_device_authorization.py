@@ -9,6 +9,7 @@ import pytest
 import time
 import copy
 import app as app_module
+from modules.auth_manager import AuthManager
 from app import (
     app,
     resolve_node_type,
@@ -35,8 +36,13 @@ from app import (
 
 
 @pytest.fixture(autouse=True)
-def reset_authorization_state():
+def reset_authorization_state(tmp_path, monkeypatch):
     """Reset global state before each test."""
+    monkeypatch.setenv("CYBERGRAPH_CAPTURE_ENABLED", "0")
+    monkeypatch.setenv("CYBERGRAPH_ADMIN_TOKEN", "test-admin-token-with-at-least-32-characters")
+    monkeypatch.setenv("CYBERGRAPH_ACCESS_DB", str(tmp_path / "access.db"))
+    monkeypatch.setattr(app_module, "auth_manager", AuthManager())
+    monkeypatch.setattr(app_module, "_access_control_store", None)
     init_engines()
     with state_lock:
         _authorized_monitored_devices.clear()
@@ -52,6 +58,28 @@ def reset_authorization_state():
         "default_gateway": "10.160.36.14",
     })
     yield
+
+
+def _login_admin(client, remote_addr="127.0.0.1"):
+    remote = {"REMOTE_ADDR": remote_addr}
+    client.get("/", environ_base=remote)
+    csrf = client.get("/api/auth/csrf", environ_base=remote).get_json()["csrf_token"]
+    response = client.post(
+        "/api/auth/login",
+        json={"token": "test-admin-token-with-at-least-32-characters"},
+        headers={"X-CSRF-Token": csrf, "Origin": "http://localhost"},
+        environ_base=remote,
+    )
+    assert response.status_code == 200
+    return client.get("/api/auth/csrf", environ_base=remote).get_json()["csrf_token"]
+
+
+def _approve_graph_host(client_ip):
+    request_obj = process_client_request(
+        client_ip,
+        device_token=f"test-device-{client_ip}",
+    )
+    return approve_device_request(request_obj["request_id"])
 
 
 def test_a_only_active_monitoring_ip_is_server():
@@ -157,32 +185,38 @@ def test_f_pending_device_graph_node_rendered_as_pending_suspicious():
 def test_g_only_admin_server_can_approve():
     """Requirement G: Only admin/server can approve."""
     client = app.test_client()
+    csrf = _login_admin(client)
     friend_ip = "10.160.36.186"
     req = process_client_request(client_ip=friend_ip, device_token="token-admin-test")
 
-    # Admin from loopback (127.0.0.1) can approve
     res = client.post(
         "/api/approve_device",
         json={"request_id": req["request_id"]},
-        environ_base={"REMOTE_ADDR": "127.0.0.1"}
+        headers={"X-CSRF-Token": csrf, "Origin": "http://localhost"},
+        environ_base={"REMOTE_ADDR": "127.0.0.1"},
     )
     assert res.status_code == 200
     assert resolve_node_type(friend_ip) == "HOST"
 
 
-def test_h_remote_client_receives_403_from_approve():
-    """Requirement H: Remote client receives 403 from approve endpoint."""
+def test_h_unauthenticated_remote_client_cannot_approve():
+    """Unapproved remote clients cannot invoke the administrator endpoint."""
     client = app.test_client()
     friend_ip = "10.160.36.186"
     req = process_client_request(client_ip=friend_ip, device_token="token-remote-403")
+    client.get("/", environ_base={"REMOTE_ADDR": friend_ip})
+    csrf = client.get(
+        "/api/auth/csrf",
+        environ_base={"REMOTE_ADDR": friend_ip},
+    ).get_json()["csrf_token"]
 
-    # Remote client tries to approve -> 403 Forbidden
     res = client.post(
         "/api/approve_device",
         json={"request_id": req["request_id"]},
-        environ_base={"REMOTE_ADDR": friend_ip}
+        headers={"X-CSRF-Token": csrf, "Origin": "http://localhost"},
+        environ_base={"REMOTE_ADDR": friend_ip},
     )
-    assert res.status_code == 403
+    assert res.status_code == 401
     assert resolve_node_type(friend_ip) == "PENDING"  # Remains unapproved
 
 
@@ -203,7 +237,7 @@ def test_i_after_approval_becomes_host():
 def test_j_approved_host_persists_with_zero_traffic():
     """Requirement J: Approved host persists with zero traffic."""
     friend_ip = "10.160.36.186"
-    approve_device_request(friend_ip)
+    _approve_graph_host(friend_ip)
 
     # Run multiple cycles with zero traffic (empty batch)
     for _ in range(5):
@@ -217,30 +251,32 @@ def test_k_remote_client_cannot_revoke():
     """Requirement K: Remote client cannot revoke."""
     client = app.test_client()
     friend_ip = "10.160.36.186"
-    approve_device_request(friend_ip)
+    _approve_graph_host(friend_ip)
     assert resolve_node_type(friend_ip) == "HOST"
 
-    # Remote client attempts to revoke -> 403 Forbidden
+    client.get("/", environ_base={"REMOTE_ADDR": friend_ip})
+    csrf = client.get(
+        "/api/auth/csrf",
+        environ_base={"REMOTE_ADDR": friend_ip},
+    ).get_json()["csrf_token"]
     res = client.post(
         "/api/revoke_device",
-        json={"ip": friend_ip},
-        environ_base={"REMOTE_ADDR": friend_ip}
+        json={"device_id": "test-device"},
+        headers={"X-CSRF-Token": csrf, "Origin": "http://localhost"},
+        environ_base={"REMOTE_ADDR": friend_ip},
     )
-    assert res.status_code == 403
+    assert res.status_code == 401
     assert resolve_node_type(friend_ip) == "HOST"  # Authorization unchanged
 
 
-def test_l_reject_button_does_not_exist_in_rendered_dashboard():
-    """Requirement L: Reject button does not exist in rendered dashboard."""
+def test_l_admin_rejection_action_is_available():
+    """Admins receive a rejection action through the protected dashboard."""
     client = app.test_client()
     res = client.get("/")
     assert res.status_code == 200
     html = res.get_data(as_text=True)
 
-    # Assert REJECT button is NOT present anywhere in HTML or JavaScript
-    assert "REJECT</button>" not in html
-    assert 'onclick="rejectDevice' not in html
-    assert "rejectDevice(" not in html
+    assert "rejectDevice(" in html
 
 
 def test_m_unknown_private_ip_never_becomes_host():
@@ -253,7 +289,7 @@ def test_m_unknown_private_ip_never_becomes_host():
 def test_n_network_switch_clears_old_authorizations():
     """Requirement N: Network switch clears old authorizations."""
     friend_ip = "10.160.36.186"
-    approve_device_request(friend_ip)
+    _approve_graph_host(friend_ip)
     assert resolve_node_type(friend_ip) == "HOST"
 
     # Switch network to 192.168.0.0/24
@@ -295,9 +331,9 @@ def test_o_no_hard_coded_ip_addresses():
     assert resolve_node_type(dynamic_friend) == "EXTERNAL"
 
     # Request & approve
-    req = process_client_request(dynamic_friend)
+    req = process_client_request(dynamic_friend, device_token="test-dynamic-friend")
     assert req["status"] == "PENDING"
     assert resolve_node_type(dynamic_friend) == "PENDING"
 
-    approve_device_request(dynamic_friend)
+    approve_device_request(req["request_id"])
     assert resolve_node_type(dynamic_friend) == "HOST"

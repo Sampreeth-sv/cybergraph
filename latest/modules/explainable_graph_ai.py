@@ -58,7 +58,7 @@ class ExplainableGraphAI:
         total_saliency = s_xgb + s_ae + s_vol + s_pkt + s_temp
 
         attributions = {
-            "xgboost_shap_signal": float(s_xgb / total_saliency),
+            "xgboost_model_signal": float(s_xgb / total_saliency),
             "autoencoder_anomaly_signal": float(s_ae / total_saliency),
             "traffic_volume_burstiness": float(s_vol / total_saliency),
             "packet_rate_intensity": float(s_pkt / total_saliency),
@@ -70,7 +70,7 @@ class ExplainableGraphAI:
         # Generate "Why This Attack?" Human-Readable Bullet Reasons with SHAP callouts
         why_reasons = []
         if xgb_prob >= XGB_PROB_HIGH:
-            why_reasons.append("✓ High XGBoost Malicious Pattern Match (SHAP Confirmed)")
+            why_reasons.append("High XGBoost malicious-pattern score")
         if ae_score >= AE_SCORE_HIGH:
             why_reasons.append("✓ High Autoencoder Reconstruction Anomaly")
         if byte_cnt > 500:
@@ -82,9 +82,7 @@ class ExplainableGraphAI:
 
         if shap_values_top:
             top_fname, top_fval = shap_values_top[0]
-            why_reasons.append(f"✓ SHAP Primary Feature Driver: {top_fname} ({top_fval:+.4f})")
-        else:
-            why_reasons.append("✓ Suspicious Bipartite Structural Connection")
+            why_reasons.append(f"SHAP primary feature: {top_fname} ({top_fval:+.4f})")
 
         summary_text = (
             f"Flow [{source_host} -> {target_service}] flagged with risk score {risk_score:.4f}. "
@@ -98,6 +96,8 @@ class ExplainableGraphAI:
             "primary_saliency_driver": top_factor,
             "feature_attributions": attributions,
             "shap_top_features": shap_values_top,
+            "shap_available": bool(shap_values_top),
+            "shap_status": "available" if shap_values_top else "unavailable",
             "why_this_attack_reasons": why_reasons,
             "raw_signals": {
                 "xgb_prob": xgb_prob,
@@ -108,6 +108,10 @@ class ExplainableGraphAI:
                 "duration": duration,
                 "temporal_representation_shift": float(temporal_shift),
             },
-            "attribution_methodology": "SHAP TreeExplainer & Standardized Feature Saliency Attribution",
+            "attribution_methodology": (
+                "SHAP TreeExplainer and standardized model saliency"
+                if shap_values_top
+                else "Standardized model saliency; SHAP unavailable"
+            ),
             "explanation_summary": summary_text,
         }

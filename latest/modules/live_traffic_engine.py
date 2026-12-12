@@ -21,7 +21,6 @@ import joblib
 
 logger = logging.getLogger(__name__)
 
-from train_xgboost_ae import FEATURE_COLS
 from modules.feature_schema_validator import FeatureSchemaValidator
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -37,7 +36,38 @@ ARTIFACTS_PATH = os.path.join(MODELS_DIR, "xgboost_ae_artifacts.json")
 # Populated by process_flow_record(); read by /api/pipeline_diag endpoint.
 _DIAG_MAX         = 10
 _diag_flows       = []   # list of dicts, max length _DIAG_MAX
-_diag_print_count = 0    # how many flows have been logged to console (stop at _DIAG_MAX)
+
+
+_PROTO_STR_TO_INT = {
+    "TCP": 6,
+    "UDP": 17,
+    "ICMP": 1,
+    "ICMPV6": 58,
+    "IGMP": 2,
+    "GRE": 47,
+    "ESP": 50,
+}
+
+
+def _first_present(mapping, keys, default):
+    for key in keys:
+        if key in mapping and mapping[key] is not None:
+            return mapping[key]
+    return default
+
+
+def _normalize_protocol_int(raw_proto, default=6):
+    if raw_proto is None:
+        return default
+    if isinstance(raw_proto, (int, float)):
+        return int(raw_proto)
+    text = str(raw_proto).strip().upper()
+    if text in _PROTO_STR_TO_INT:
+        return _PROTO_STR_TO_INT[text]
+    try:
+        return int(float(text))
+    except (ValueError, TypeError):
+        return default
 
 
 class LiveTrafficEngine:
@@ -53,10 +83,6 @@ class LiveTrafficEngine:
         self.scaler = joblib.load(SCALER_PATH)
         self.ae_model = joblib.load(AE_PATH)
         self.fusion_model = joblib.load(FUSION_PATH)
-
-        # Cache scaler stats for fast z-score reporting in diagnostics
-        self._scaler_mean  = self.scaler.mean_
-        self._scaler_scale = self.scaler.scale_
 
         with open(ARTIFACTS_PATH) as f:
             art = json.load(f)
@@ -105,17 +131,20 @@ class LiveTrafficEngine:
         # Previously, the fallback chain was IPV4_SRC_ADDR -> L4_SRC_PORT,
         # which caused port numbers (e.g., 443) to be mapped as HOST nodes
         # in the Bipartite Graph instead of actual IP addresses.
-        src_ip = str(raw_flow_dict.get("_src_ip", "192.168.1.10"))
-        dst_ip = str(raw_flow_dict.get("_dst_ip", "10.40.182.1"))
-        dst_port = int(raw_flow_dict.get("_dst_port", raw_flow_dict.get("L4_DST_PORT", 80)))
-        protocol = int(raw_flow_dict.get("PROTOCOL", 6))
-        timestamp = float(raw_flow_dict.get("_timestamp", time.time() * 1000.0))
+        src_ip = str(_first_present(raw_flow_dict, ("_src_ip", "src_ip", "IPV4_SRC_ADDR"), "127.0.0.1"))
+        dst_ip = str(_first_present(raw_flow_dict, ("_dst_ip", "dst_ip", "IPV4_DST_ADDR"), "127.0.0.1"))
+        src_port = int(float(_first_present(raw_flow_dict, ("_src_port", "src_port", "L4_SRC_PORT"), 0)))
+        dst_port = int(float(_first_present(raw_flow_dict, ("_dst_port", "dst_port", "L4_DST_PORT"), 80)))
+        protocol = _normalize_protocol_int(
+            _first_present(raw_flow_dict, ("PROTOCOL", "protocol", "_protocol"), 6)
+        )
+        timestamp = float(_first_present(raw_flow_dict, ("_timestamp", "timestamp"), time.time() * 1000.0))
         # Normalize Unix timestamps to milliseconds for the trained GNN scaler.
         if timestamp < 1e11:
             timestamp *= 1000.0
-        byte_cnt = float(raw_flow_dict.get("_byte_count", raw_flow_dict.get("IN_BYTES", 0.0)))
-        pkt_cnt = float(raw_flow_dict.get("_pkt_count", raw_flow_dict.get("IN_PKTS", 0.0)))
-        duration = float(raw_flow_dict.get("_duration", raw_flow_dict.get("FLOW_DURATION_MILLISECONDS", 1.0)))
+        byte_cnt = float(_first_present(raw_flow_dict, ("_byte_count", "byte_count", "IN_BYTES"), 0.0))
+        pkt_cnt = float(_first_present(raw_flow_dict, ("_pkt_count", "pkt_count", "IN_PKTS"), 0.0))
+        duration = float(_first_present(raw_flow_dict, ("_duration", "duration", "FLOW_DURATION_MILLISECONDS"), 1.0))
 
         op_fields = self.validator.extract_operational_fields(raw_flow_dict, model_risk=fusion_prob)
 
@@ -126,6 +155,7 @@ class LiveTrafficEngine:
             "timestamp": timestamp,
             "src_ip": src_ip,
             "dst_ip": dst_ip,
+            "src_port": src_port,
             "dst_port": dst_port,
             "protocol": protocol,
             "src_mac": src_mac,
@@ -137,6 +167,7 @@ class LiveTrafficEngine:
             "ae_score": ae_norm,
             "fusion_score": fusion_prob,
             "attack_label": int(raw_flow_dict.get("label_enc", 0)),
+            "source_type": str(raw_flow_dict.get("_source_type", "LIVE_CAPTURE")),
             "raw_features": feat_arr[0],
             "operational_fields": op_fields,
             "schema_validated": is_valid,
@@ -148,13 +179,35 @@ class LiveTrafficEngine:
             },
         }
 
-        # ── Diagnostic logging: first _DIAG_MAX live flows only ───────────────
-        global _diag_flows, _diag_print_count
-        _ae_mse_diag = float(np.mean(np.square(self.ae_model.predict(feat_scaled) - feat_scaled)))
+        if result["source_type"] == "SYNTHETIC_FLOW":
+            return result
+
+        logger.debug(
+            "[FLOW] Mode: %s | Source: %s:%d | Destination: %s:%d | Protocol: %s",
+            result["source_type"],
+            src_ip,
+            src_port,
+            dst_ip,
+            dst_port,
+            protocol,
+        )
+        logger.debug(
+            "[47-FEATURE VALIDATION] Valid: %s | Feature count: %d",
+            result["schema_validated"],
+            feat_arr.shape[1],
+        )
+        logger.debug("[XGBOOST] Prediction probability: %.4f", xgb_prob)
+        logger.debug("[AUTOENCODER] Anomaly Score: %.4f (MSE: %.6f)", ae_norm, ae_mse)
+        logger.debug("[FUSION] Combined Risk: %.4f", fusion_prob)
+
+        # ── Diagnostic buffer: last _DIAG_MAX processed flows ─────────────────
+        global _diag_flows
         diag_entry = {
             # Identity
+            "source_type": str(raw_flow_dict.get("_source_type", "LIVE_CAPTURE")),
             "src": src_ip,
             "dst": dst_ip,
+            "src_port": src_port,
             "protocol": protocol,
             "dst_port": dst_port,
             # Flow dimensions
@@ -180,38 +233,12 @@ class LiveTrafficEngine:
             "scaled_max_zscore": float(abs(feat_scaled).max()),
             # Model outputs
             "xgb_prob": xgb_prob,
-            "ae_mse": _ae_mse_diag,
+            "ae_mse": ae_mse,
             "ae_score": ae_norm,
             "fusion_score": fusion_prob,
             "final_risk": max(fusion_prob, 0.0),
             "final_tier": "BENIGN" if fusion_prob < 0.35 else ("SUSPICIOUS" if fusion_prob < 0.75 else "CRITICAL"),
         }
         _diag_flows = (_diag_flows + [diag_entry])[-_DIAG_MAX:]
-
-        if _diag_print_count < _DIAG_MAX:
-            _diag_print_count += 1
-            # Print summary line
-            logger.info(
-                "[DIAG FLOW #%d] src=%s dst=%s proto=%s dport=%s dur_ms=%.1f "
-                "IN=%d/%dpkts OUT=%d/%dpkts "
-                "MIN_PKT=%.0f MAX_PKT=%.0f "
-                "src_B/s=%.1f z_max=%.2f "
-                "xgb=%.4f ae_mse=%.4f ae_norm=%.4f fusion=%.4f tier=%s",
-                _diag_print_count, src_ip, dst_ip, protocol, dst_port,
-                diag_entry["duration_ms"],
-                diag_entry["IN_BYTES"], int(diag_entry["IN_PKTS"]),
-                diag_entry["OUT_BYTES"], int(diag_entry["OUT_PKTS"]),
-                diag_entry["MIN_IP_PKT_LEN"], diag_entry["MAX_IP_PKT_LEN"],
-                diag_entry["src_to_dst_bytes_per_s"],
-                diag_entry["scaled_max_zscore"],
-                xgb_prob, _ae_mse_diag, ae_norm, fusion_prob,
-                diag_entry["final_tier"],
-            )
-            # Print all 47 features with z-scores
-            logger.info("  [DIAG FLOW #%d] Full feature vector:", _diag_print_count)
-            for i, col in enumerate(FEATURE_COLS):
-                raw_val = feat_arr[0, i]
-                z = (raw_val - self._scaler_mean[i]) / (self._scaler_scale[i] + 1e-9)
-                logger.info("    [%2d] %-35s raw=%10.3f  z=%+8.3f", i, col, raw_val, z)
 
         return result

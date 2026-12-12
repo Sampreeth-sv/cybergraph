@@ -19,6 +19,8 @@ class OnlineGraphStream:
     """Sliding-Window Online Bipartite Graph & GNN State Tracker."""
 
     def __init__(self, gnn_model, scalers, window_size=500):
+        if int(window_size) < 1:
+            raise ValueError("window_size must be greater than zero.")
         self.gnn_model = gnn_model
         self.host_scaler = scalers["host_scaler"]
         self.service_scaler = scalers["service_scaler"]
@@ -40,6 +42,15 @@ class OnlineGraphStream:
         # Unique IDs for live flows
         self.next_flow_id = 0
 
+    def reset(self):
+        """Clear graph and temporal state before switching data sources."""
+        self.builder = BipartiteGraphBuilder()
+        self.flow_buffer.clear()
+        self.host_states.clear()
+        self.service_states.clear()
+        self.edge_observation_counts.clear()
+        self.next_flow_id = 0
+
     def ingest_flow(self, flow_rec):
         """Ingests a single flow record into the real-time graph stream."""
 
@@ -49,10 +60,10 @@ class OnlineGraphStream:
         flow_rec = dict(flow_rec)
         flow_rec["flow_id"] = flow_id
 
+        if len(self.flow_buffer) >= self.window_size:
+            expired_flow = self.flow_buffer.pop(0)
+            self.builder.remove_flow(expired_flow["flow_id"])
         self.flow_buffer.append(flow_rec)
-
-        if len(self.flow_buffer) > self.window_size:
-            self.flow_buffer.pop(0)
 
         self.builder.add_flow(
             src_ip=flow_rec["src_ip"],
@@ -73,23 +84,21 @@ class OnlineGraphStream:
         self._prune_to_active_window()
 
     def _prune_to_active_window(self):
-        """Remove stale edges and isolated nodes outside the active flow window.
-
-        Behaviour:
-        - retain only nodes/edges represented by flows in the active window
-        - remove stale edges (no flow in window)
-        - remove isolated nodes
-        - does NOT change the configured window_size
-        """
+        """Bound edge observations and temporal node state to the active flow window."""
 
         if not self.flow_buffer:
+            if self.builder._flow_records:
+                self.builder = BipartiteGraphBuilder()
+            self.edge_observation_counts.clear()
+            self.host_states.clear()
+            self.service_states.clear()
             return
 
         # Determine the set of active (host_node, service_node) pairs
         # represented by at least one flow in the window.
-        active_edges = set()
         active_hosts = set()
         active_services = set()
+        active_edge_counts = {}
 
         for flow in self.flow_buffer:
             src_ip = flow["src_ip"]
@@ -101,30 +110,15 @@ class OnlineGraphStream:
             service_node = self.builder.make_service_id(dst_port, protocol)
             edge_key = (host_node, service_node)
 
-            self.edge_observation_counts[edge_key] = (
-                self.edge_observation_counts.get(edge_key, 0) + 1
+            active_edge_counts[edge_key] = (
+                active_edge_counts.get(edge_key, 0) + 1
             )
 
-            active_edges.add((host_node, service_node))
-            active_edges.add((service_node, host_node))
             active_hosts.add(host_node)
             active_services.add(service_node)
 
-        # Remove edges not in the active set
-        for u, v in list(self.builder.g.edges()):
-            if (u, v) not in active_edges and (v, u) not in active_edges:
-                self.builder.g.remove_edge(u, v)
-
-        # Remove isolated nodes
-        for node in list(self.builder.g.nodes()):
-            degree = self.builder.g.degree(node)
-
-            if degree == 0:
-                self.builder.g.remove_node(node)
-
-                # Clean stats for removed node
-                if node in self.builder._stats:
-                    del self.builder._stats[node]
+        # Keep counts only for edges represented in the active window.
+        self.edge_observation_counts = active_edge_counts
 
         # Clean stale GRU states for removed nodes
         for node_id in list(self.host_states.keys()):
@@ -301,8 +295,7 @@ class OnlineGraphStream:
                 raw_gnn_risk = float(edge_probs[edge_idx])
                 edge_key = (host_id, service_id)
 
-                observations = self.edge_observation_counts.get(edge_key, 0) + 1
-                self.edge_observation_counts[edge_key] = observations
+                observations = self.edge_observation_counts.get(edge_key, 0)
 
                 # A first-seen edge has insufficient temporal evidence.
                 # Preserve the raw GNN score separately, but do not allow

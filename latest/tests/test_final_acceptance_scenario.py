@@ -25,14 +25,19 @@ from app import (
 )
 
 
-def test_final_acceptance_scenario():
+def test_final_acceptance_scenario(tmp_path, monkeypatch):
     """Run the 6-step Final Acceptance Test Scenario."""
+    monkeypatch.setenv("CYBERGRAPH_ACCESS_DB", str(tmp_path / "access_control.db"))
+    monkeypatch.setattr(app_module, "_access_control_store", None)
     init_engines()
     with state_lock:
         _authorized_monitored_devices.clear()
         _pending_device_requests.clear()
         _discovered_lan_hosts.clear()
         _default_gateways.clear()
+        app_module.shared_state["evals"] = []
+        app_module.shared_state["graph_nodes"] = []
+        app_module.shared_state["graph_edges"] = []
 
     set_network_profile_override({
         "iface": "wlan0",

@@ -111,12 +111,26 @@ class BipartiteGraphBuilder:
         )
 
         self._seen_flow_ids = set()
+        self._flow_records = {}
 
     def make_host_id(self, ip_str):
         return f"HOST:{ip_str}"
 
+    @staticmethod
+    def _normalize_proto_int(protocol, default=6):
+        if isinstance(protocol, (int, float)):
+            return int(protocol)
+        text = str(protocol).strip().upper()
+        proto_map = {"TCP": 6, "UDP": 17, "ICMP": 1, "ICMPV6": 58, "IGMP": 2, "GRE": 47, "ESP": 50}
+        if text in proto_map:
+            return proto_map[text]
+        try:
+            return int(float(text))
+        except (ValueError, TypeError):
+            return default
+
     def make_service_id(self, port, protocol):
-        return f"SERVICE:{int(port)}/{int(protocol)}"
+        return f"SERVICE:{int(float(port))}/{self._normalize_proto_int(protocol)}"
 
     def add_flow(
         self,
@@ -149,6 +163,9 @@ class BipartiteGraphBuilder:
             raise ValueError(f"Duplicate flow_id: {flow_id}")
 
         self._seen_flow_ids.add(flow_id)
+
+        dst_port = int(float(dst_port))
+        protocol = self._normalize_proto_int(protocol)
 
         host_node = self.make_host_id(src_ip)
         service_node = self.make_service_id(dst_port, protocol)
@@ -195,6 +212,7 @@ class BipartiteGraphBuilder:
                 weight=1,
                 flows=[edge_data],
             )
+        self._flow_records[flow_id] = edge_data
 
         # HOST statistics
         host_stats = self._stats[host_node]
@@ -219,6 +237,62 @@ class BipartiteGraphBuilder:
         service_stats["ae_scores"].append(float(ae_score))
         service_stats["fusion_scores"].append(float(fusion_score))
         service_stats["flow_count"] += 1
+
+    def remove_flow(self, flow_id):
+        """Remove one flow and recompute only the affected endpoint aggregates."""
+        flow_id = int(flow_id)
+        edge_data = self._flow_records.pop(flow_id, None)
+        if edge_data is None:
+            return False
+
+        host_node = self.make_host_id(edge_data["src_ip"])
+        service_node = self.make_service_id(
+            edge_data["dst_port"], edge_data["protocol"]
+        )
+        if self.g.has_edge(host_node, service_node):
+            edge = self.g[host_node][service_node]
+            edge["flows"] = [
+                flow for flow in edge["flows"] if flow["flow_id"] != flow_id
+            ]
+            edge["weight"] = len(edge["flows"])
+            if not edge["flows"]:
+                self.g.remove_edge(host_node, service_node)
+
+        self._seen_flow_ids.discard(flow_id)
+        for node in (host_node, service_node):
+            if node in self.g and self.g.degree(node):
+                self._recompute_node_stats(node)
+            else:
+                if node in self.g:
+                    self.g.remove_node(node)
+                self._stats.pop(node, None)
+                self.host_nodes.discard(node)
+                self.service_nodes.discard(node)
+        return True
+
+    def _recompute_node_stats(self, node):
+        stats = {
+            "bytes": 0.0,
+            "packets": 0.0,
+            "connected_peers": defaultdict(int),
+            "protocols": set(),
+            "xgb_probs": [],
+            "ae_scores": [],
+            "fusion_scores": [],
+            "flow_count": 0,
+        }
+        for peer, edge in self.g[node].items():
+            flows = edge["flows"]
+            stats["connected_peers"][peer] = len(flows)
+            for flow in flows:
+                stats["bytes"] += flow["byte_count"]
+                stats["packets"] += flow["pkt_count"]
+                stats["protocols"].add(flow["protocol"])
+                stats["xgb_probs"].append(flow["xgb_prob"])
+                stats["ae_scores"].append(flow["ae_score"])
+                stats["fusion_scores"].append(flow["fusion_score"])
+                stats["flow_count"] += 1
+        self._stats[node] = stats
 
     def compute_host_features(self, host_node):
         stats = self._stats[host_node]

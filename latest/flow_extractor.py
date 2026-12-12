@@ -330,6 +330,19 @@ class FlowExtractor:
                 del self._flows[key]
         return expired
 
+    def drain_all(self) -> List[dict]:
+        """Finalize and export all remaining flows during shutdown."""
+        drained = []
+
+        for key in list(self._flows):
+            flow = self._flows[key]
+            rec = self._export(flow)
+            if rec is not None:
+                drained.append(rec)
+            del self._flows[key]
+
+        return drained
+
     # ── internal ──────────────────────────────────────────────────────────────
 
     def _get_or_create(self, key: FlowKey, now: float) -> _FlowRecord:

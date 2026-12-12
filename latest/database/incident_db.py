@@ -77,6 +77,20 @@ CREATE INDEX IF NOT EXISTS idx_incidents_created_at ON incidents(created_at);
 CREATE INDEX IF NOT EXISTS idx_incidents_src_ip     ON incidents(src_ip);
 CREATE INDEX IF NOT EXISTS idx_incidents_severity   ON incidents(severity);
 CREATE INDEX IF NOT EXISTS idx_incidents_status     ON incidents(response_status);
+
+CREATE TABLE IF NOT EXISTS response_audit (
+    action_id       TEXT PRIMARY KEY,
+    timestamp       REAL NOT NULL,
+    actor_role      TEXT NOT NULL,
+    action          TEXT NOT NULL,
+    ip_address      TEXT NOT NULL,
+    status          TEXT NOT NULL,
+    execution_mode  TEXT NOT NULL,
+    success         INTEGER NOT NULL,
+    message         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_response_audit_timestamp
+    ON response_audit(timestamp);
 """
 
 _VALID_SEVERITIES = {"Low", "Medium", "High", "Critical"}
@@ -280,6 +294,44 @@ class IncidentDatabase:
             counts = {s: 0 for s in _VALID_SEVERITIES}
             counts.update({r["severity"]: r["n"] for r in rows})
             return counts
+
+    def record_response_action(self, action_record) -> str:
+        action_id = "ACT-" + uuid.uuid4().hex[:20]
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO response_audit (
+                    action_id, timestamp, actor_role, action, ip_address,
+                    status, execution_mode, success, message
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    action_id,
+                    float(action_record["timestamp"]),
+                    str(action_record["actor_role"]),
+                    str(action_record["action"]),
+                    str(action_record["ip_address"]),
+                    str(action_record["status"]),
+                    str(action_record["execution_mode"]),
+                    int(bool(action_record["success"])),
+                    str(action_record["message"]),
+                ),
+            )
+            conn.commit()
+        return action_id
+
+    def query_response_actions(self, limit=100) -> list[dict]:
+        limit = max(1, min(int(limit), 500))
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT action_id, timestamp, actor_role, action, ip_address,
+                       status, execution_mode, success, message
+                FROM response_audit ORDER BY timestamp DESC LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return [dict(row) for row in rows]
 
     def delete_incident(self, incident_id) -> bool:
         with self._lock, self._connect() as conn:
