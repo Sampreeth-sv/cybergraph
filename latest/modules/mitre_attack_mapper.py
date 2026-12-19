@@ -210,10 +210,18 @@ class MITREAttackMapper:
 
         # Connection intensity metrics with duration floor to prevent extreme values
         duration_floor = max(duration, 1.0)  # Prevent division by very small durations
+        duration_sec = duration / 1000.0 if duration > 10.0 else max(duration, 0.001)
         evidence["connection_count"] = pkt_count / duration_floor
         evidence["volume_burst"] = byte_count / max(pkt_count, 1)
         evidence["connection_rate"] = pkt_count / duration_floor
         evidence["short_durations"] = 1.0 if duration < 1.0 else 0.0
+        # Normalized duration intensity for T1498 (high packet rate over short window)
+        evidence["duration_intensity"] = min(1.0, (pkt_count / max(duration_sec, 0.001)) / 1000.0)
+        # Keep raw volume/rate metadata for accurate normalization & human-readable rationale
+        evidence["_total_bytes"] = float(byte_count)
+        evidence["_pkt_count"] = float(pkt_count)
+        evidence["_duration"] = float(duration)
+        evidence["_pkt_rate_per_sec"] = float(pkt_count / max(duration_sec, 0.001))
 
         # Service probing: use actual port diversity from correlation timeline
         evidence["service_probing"] = evidence["port_diversity"]
@@ -289,7 +297,21 @@ class MITREAttackMapper:
                 tech_indicator = technique.behavioral_indicators.get(evidence_key, 0.0)
 
                 if tech_indicator > 0:
-                    match_score = min(1.0, evidence_value / tech_indicator)
+                    # Normalize unscaled physical metrics instead of dividing raw byte/pkt counts
+                    # by tiny 0.25-0.40 indicator weights (which trivially saturated at 100%).
+                    if evidence_key == "volume_burst":
+                        # Reference scale: 500 KB total flow or 1500 B/pkt burst
+                        match_score = min(
+                            1.0,
+                            max(
+                                evidence.get("_total_bytes", 0.0) / 500_000.0,
+                                (evidence_value / 1500.0) * min(1.0, evidence.get("_pkt_count", 0.0) / 100.0),
+                            ),
+                        )
+                    elif evidence_key in ("connection_rate", "connection_count"):
+                        match_score = min(1.0, evidence.get("_pkt_rate_per_sec", evidence_value) / 500.0)
+                    else:
+                        match_score = min(1.0, evidence_value / tech_indicator)
                     weighted_score += match_score * weight
                     total_weight += weight
 
@@ -320,6 +342,9 @@ class MITREAttackMapper:
             "technique_name": technique.technique_name,
             "tactic": technique.tactic,
             "confidence": round(confidence, 4),
+            "rule_match_score": round(confidence, 4),
+            "score_type": "rule_match",
+            "ml_probability": round(float(evidence.get("xgb_prob", 0.0)), 4),
             "rationale": self._generate_rationale(technique, evidence),
             "evidence": self._collect_technique_evidence(technique, evidence),
             "source": "evidence-based",
@@ -344,19 +369,28 @@ class MITREAttackMapper:
         return mapping
 
     def _generate_rationale(self, technique: MITRETechnique, evidence: Dict[str, float]) -> str:
-        """Generate human-readable rationale for technique mapping."""
+        """Generate human-readable rationale for technique mapping with observed metric values."""
         rationale_parts = []
 
-        # Check which evidence sources contributed
         for evidence_key, weight in technique.evidence_weights.items():
-            if evidence_key in evidence and evidence[evidence_key] > 0.3:
-                rationale_parts.append(evidence_key.replace('_', ' ').title())
+            if evidence_key not in evidence:
+                continue
+            val = float(evidence[evidence_key])
+            if val <= 0.3:
+                continue
+            label = evidence_key.replace("_", " ").title()
+            if evidence_key == "volume_burst":
+                rationale_parts.append(f"{label} ({val:.0f} B/pkt, {evidence.get('_total_bytes', 0.0):.0f} B total)")
+            elif evidence_key in ("connection_rate", "connection_count"):
+                rationale_parts.append(f"{label} ({evidence.get('_pkt_rate_per_sec', val):.1f} pkts/s)")
+            else:
+                rationale_parts.append(f"{label} ({val:.2f})")
 
         if not rationale_parts:
-            return f"Limited evidence supports {technique.technique_name} mapping"
+            return f"Limited behavioral rule evidence supports {technique.technique_name} mapping"
 
         evidence_summary = ", ".join(rationale_parts[:3])  # Top 3 evidence factors
-        return f"Mapped to {technique.technique_name} based on {evidence_summary}"
+        return f"Rule match for {technique.technique_name} (not ML probability) based on {evidence_summary}"
 
     def _collect_technique_evidence(self, technique: MITRETechnique, evidence: Dict[str, float]) -> List[str]:
         """Collect specific evidence points supporting the technique mapping."""
@@ -392,7 +426,12 @@ class MITREAttackMapper:
         technique = self.techniques[technique_id]
         confidence = mapping["confidence"]
 
-        explanation = f"Detected {technique.technique_name} (T{technique_id}) with {confidence:.1%} confidence. "
+        explanation = (
+            f"Matched {technique.technique_name} ({technique_id}) with "
+            f"{confidence:.1%} rule-match score (heuristic evidence, not ML probability). "
+        )
+        if mapping.get("ml_probability") is not None:
+            explanation += f"XGBoost flow probability: {float(mapping['ml_probability']):.1%}. "
         explanation += f"Tactic: {technique.tactic}. "
 
         rationale = mapping.get("rationale", "")

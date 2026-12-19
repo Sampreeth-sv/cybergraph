@@ -22,6 +22,7 @@ import joblib
 logger = logging.getLogger(__name__)
 
 from modules.feature_schema_validator import FeatureSchemaValidator
+from modules.scaler_utils import transform_named
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODELS_DIR = os.path.join(HERE, "models")
@@ -104,7 +105,7 @@ class LiveTrafficEngine:
             raise ValueError(f"Invalid live flow schema: {errors}")
 
         feat_arr = np.array([feat_arr_1d], dtype=np.float32)
-        feat_scaled = self.scaler.transform(feat_arr).astype(np.float32)
+        feat_scaled = transform_named(self.scaler, feat_arr).astype(np.float32)
         t_prep_end = time.perf_counter()
 
         # Step 2: Model Stack Inference (XGBoost, AE, Fusion)
@@ -165,6 +166,8 @@ class LiveTrafficEngine:
             "duration": duration,
             "xgb_prob": xgb_prob,
             "ae_score": ae_norm,
+            "ae_mse": ae_mse,
+            "ae_threshold": self.ae_threshold,
             "fusion_score": fusion_prob,
             "attack_label": int(raw_flow_dict.get("label_enc", 0)),
             "source_type": str(raw_flow_dict.get("_source_type", "LIVE_CAPTURE")),

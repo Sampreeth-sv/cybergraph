@@ -80,9 +80,19 @@ class ExplainableGraphAI:
         if temporal_shift > 0.01:
             why_reasons.append("✓ High Temporal Memory Trajectory Shift")
 
+        shap_contributions = [
+            {
+                "feature": str(fname),
+                "value": float(fval),
+                "abs_value": abs(float(fval)),
+                "direction": "increases_attack_risk" if float(fval) >= 0 else "decreases_attack_risk",
+            }
+            for fname, fval in shap_values_top
+        ]
         if shap_values_top:
             top_fname, top_fval = shap_values_top[0]
-            why_reasons.append(f"SHAP primary feature: {top_fname} ({top_fval:+.4f})")
+            dir_text = "increases attack risk" if top_fval >= 0 else "decreases attack risk"
+            why_reasons.append(f"SHAP primary feature: {top_fname} ({top_fval:+.4f}, {dir_text})")
 
         summary_text = (
             f"Flow [{source_host} -> {target_service}] flagged with risk score {risk_score:.4f}. "
@@ -96,6 +106,8 @@ class ExplainableGraphAI:
             "primary_saliency_driver": top_factor,
             "feature_attributions": attributions,
             "shap_top_features": shap_values_top,
+            "shap_contributions": shap_contributions,
+            "shap_direction_note": "Positive (+) SHAP values push log-odds toward attack; negative (-) values push toward benign.",
             "shap_available": bool(shap_values_top),
             "shap_status": "available" if shap_values_top else "unavailable",
             "why_this_attack_reasons": why_reasons,

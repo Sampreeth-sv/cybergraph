@@ -13,6 +13,7 @@ from config.risk_thresholds import (
     BARI_L1_MAX,
     BARI_L2_MAX,
     XGB_PROB_LOW,
+    AE_SCORE_HIGH,
 )
 
 from modules.explainable_graph_ai import ExplainableGraphAI
@@ -73,6 +74,7 @@ class RealtimeAlertEngine:
         xgb_model=None,
         bari_res=None,
         node_type_resolver=None,
+        gnn_edge_risk=None,
     ):
         """Process a flow and return the corresponding security response."""
 
@@ -84,7 +86,15 @@ class RealtimeAlertEngine:
         proto = flow_rec["protocol"]
 
         ae_score = float(flow_rec.get("ae_score", 0.0))
+        ae_mse = flow_rec.get("ae_mse")
+        ae_threshold = flow_rec.get("ae_threshold")
+        raw_ae_anomaly = bool(
+            ae_mse is not None
+            and ae_threshold is not None
+            and float(ae_mse) > float(ae_threshold)
+        )
         xgb_prob = float(flow_rec.get("xgb_prob", 0.0))
+        gnn_val = float(gnn_edge_risk) if gnn_edge_risk is not None else 0.0
         raw_feat_1d = flow_rec.get("raw_features", None)
 
         bari_score = 0.0
@@ -105,16 +115,54 @@ class RealtimeAlertEngine:
             host_id = f"HOST:{src_ip}"
         service_id = f"SERVICE:{dst_port}/{proto}"
 
+        corroborating_signals = []
+        if xgb_prob >= 0.70:
+            corroborating_signals.append("XGBOOST")
+        if ae_score >= AE_SCORE_HIGH or raw_ae_anomaly:
+            corroborating_signals.append("AUTOENCODER")
+        if gnn_val >= 0.50:
+            corroborating_signals.append("TEMPORAL_GNN")
+        if bari_score >= BARI_L2_MAX:
+            corroborating_signals.append("BARI")
+
+        # Operational alert level requires base ML evidence.
+        # Escalating to Level 3 (CRITICAL) requires high combined risk AND
+        # corroboration from a second detector/context signal (AE, GNN, or BARI
+        # crossing BARI_L2_MAX) so an isolated single-flow XGB/Fusion spike
+        # stays Level 2 (HIGH) instead of turning every single event CRITICAL.
         base_ml_evidence = (
-    xgb_prob >= 0.70
-    or ae_score >= 0.50
-    or risk_score >= RISK_L1_MAX)
+            xgb_prob >= 0.70
+            or ae_score >= AE_SCORE_HIGH
+            or risk_score >= RISK_L1_MAX
+        )
+        secondary_corroborated = (
+            ae_score >= AE_SCORE_HIGH
+            or raw_ae_anomaly
+            or gnn_val >= 0.50
+            or bari_score >= BARI_L2_MAX
+        )
         if not base_ml_evidence:
             level_name = "Level 1 — Normal"
-        elif risk_score < RISK_L2_MAX and bari_score < BARI_L2_MAX:
-            level_name = "Level 2 — Suspicious / Emerging"
-        else:
+        elif risk_score >= RISK_L2_MAX and (
+            secondary_corroborated or (gnn_edge_risk is None and ae_mse is None)
+        ):
             level_name = "Level 3 — High Risk"
+        else:
+            level_name = "Level 2 — Suspicious / Emerging"
+
+        # Descriptive 5-level risk tier grounded strictly in actual model/context outputs.
+        if level_name == "Level 1 — Normal":
+            if bari_score >= BARI_L1_MAX or risk_score >= 0.15 or raw_ae_anomaly:
+                risk_tier = "LOW"
+            else:
+                risk_tier = "NORMAL"
+        elif level_name == "Level 2 — Suspicious / Emerging":
+            if risk_score >= 0.65 or xgb_prob >= 0.70:
+                risk_tier = "HIGH"
+            else:
+                risk_tier = "MEDIUM"
+        else:
+            risk_tier = "CRITICAL"
 
         journey_payload = self.journey_engine.process_flow_journey(
             src_ip=src_ip,
@@ -131,6 +179,8 @@ class RealtimeAlertEngine:
             return {
                 "level": "Level 1 — Normal",
                 "risk_category": "BENIGN",
+                "risk_tier": risk_tier,
+                "corroborating_signals": corroborating_signals,
                 "risk_score": risk_score,
                 "bari_score": bari_score,
                 "action": "ALLOW_AND_MONITOR",
@@ -140,7 +190,7 @@ class RealtimeAlertEngine:
                 "badge_color": "#10b981",
                 "summary": (
                     f"Flow [{host_id} -> {service_id}] benign "
-                    f"(Risk: {risk_score:.4f}, BARI: {bari_score:.4f}). Allowed."
+                    f"(Tier: {risk_tier}, Risk: {risk_score:.4f}, BARI: {bari_score:.4f}). Allowed."
                 ),
                 "attack_journey": journey_payload,
             }
@@ -171,6 +221,8 @@ class RealtimeAlertEngine:
             return {
                 "level": "Level 2 — Suspicious / Emerging",
                 "risk_category": "EARLY_WARNING_THREAT",
+                "risk_tier": risk_tier,
+                "corroborating_signals": corroborating_signals,
                 "risk_score": risk_score,
                 "bari_score": bari_score,
                 "action": "EARLY_WARNING_SOC_ALERT",
@@ -183,9 +235,9 @@ class RealtimeAlertEngine:
                     exp_summary or f"Observed Route: {route_str}"
                 ),
                 "summary": (
-                    f"EARLY WARNING: [{host_id} -> {service_id}] "
-                    f"Route Anomaly Detected "
-                    f"(BARI: {bari_score:.4f}, Risk: {risk_score:.4f}). "
+                    f"{risk_tier} ALERT: [{host_id} -> {service_id}] "
+                    f"(Signals: {', '.join(corroborating_signals) or 'Fusion'}, "
+                    f"BARI: {bari_score:.4f}, Risk: {risk_score:.4f}). "
                     f"{exp_summary}"
                 ),
                 "attack_journey": journey_payload,
@@ -204,6 +256,8 @@ class RealtimeAlertEngine:
             return {
         "level": "Level 2 — Suspicious / Emerging",
         "risk_category": "EARLY_WARNING_THREAT",
+        "risk_tier": "HIGH" if risk_score >= 0.65 else "MEDIUM",
+        "corroborating_signals": corroborating_signals,
         "risk_score": risk_score,
         "bari_score": bari_score,
         "action": "EARLY_WARNING_SOC_ALERT",
@@ -233,7 +287,10 @@ class RealtimeAlertEngine:
         return {
             "level": "Level 3 — High Risk",
             "risk_category": "CRITICAL_ATTACK_THREAT",
+            "risk_tier": risk_tier,
+            "corroborating_signals": corroborating_signals,
             "risk_score": risk_score,
+            "bari_score": bari_score,
             "action": "CRITICAL_ALERT_RECOMMENDED_BLOCK",
             "source_host": host_id,
             "target_service": service_id,

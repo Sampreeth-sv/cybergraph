@@ -1,0 +1,625 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <link rel="icon" href="data:,">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CYBERGRAPH COMMAND CENTER — Explainable AI NIDS</title>
+    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-obsidian: #070a11;
+            --panel-bg: rgba(15, 23, 42, 0.85);
+            --panel-border: rgba(51, 65, 85, 0.6);
+            --neon-cyan: #00f0ff;
+            --electric-purple: #b026ff;
+            --emerald-green: #00ff9d;
+            --warning-amber: #ffb700;
+            --critical-crimson: #ff0055;
+            --mitre-blue: #4fc3f7;
+            --text-main: #f8fafc;
+            --text-muted: #94a3b8;
+            --text-strong: #ffffff;
+            --surface-sub: rgba(0, 0, 0, 0.4);
+            --surface-input: rgba(0, 0, 0, 0.5);
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: var(--bg-obsidian);
+            color: var(--text-main);
+            overflow-x: hidden;
+            background-image:
+                radial-gradient(circle at 15% 15%, rgba(0, 240, 255, 0.05) 0%, transparent 40%),
+                radial-gradient(circle at 85% 85%, rgba(176, 38, 255, 0.05) 0%, transparent 40%);
+            min-height: 100vh; padding-bottom: 20px;
+        }
+
+        header {
+            display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;
+            padding: 12px 24px; background: rgba(11, 17, 32, 0.9); backdrop-filter: blur(20px);
+            border-bottom: 1px solid rgba(0, 240, 255, 0.2); position: sticky; top: 0; z-index: 1000;
+        }
+
+        .brand-container { display: flex; align-items: center; gap: 12px; }
+        .brand-badge {
+            width: 38px; height: 38px; background: linear-gradient(135deg, var(--neon-cyan), var(--electric-purple));
+            border-radius: 8px; display: flex; align-items: center; justify-content: center;
+            font-family: 'Space Grotesk', sans-serif; font-weight: 700; font-size: 20px; color: #000;
+            box-shadow: 0 0 15px rgba(0, 240, 255, 0.4);
+        }
+
+        h1 {
+            font-family: 'Space Grotesk', sans-serif; font-size: 20px; font-weight: 700;
+            background: linear-gradient(90deg, #ffffff, var(--neon-cyan));
+            -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+        }
+
+        .sub-tag { font-size: 11px; color: var(--text-muted); font-family: 'JetBrains Mono', monospace; }
+
+        .data-source-badge {
+            font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 700;
+            padding: 6px 12px; border-radius: 6px; background: rgba(0, 240, 255, 0.1);
+            border: 1px solid var(--neon-cyan); color: var(--neon-cyan); display: inline-flex; align-items: center; gap: 8px;
+        }
+
+        .dashboard-container { padding: 16px; display: flex; flex-direction: column; gap: 16px; }
+
+        /* KPI Cards Grid */
+        .kpi-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 10px; }
+        .kpi-tile { background: var(--panel-bg); border: 1px solid var(--panel-border); border-radius: 10px; padding: 10px 12px; backdrop-filter: blur(10px); }
+        .kpi-caption { font-size: 9px; color: var(--text-muted); text-transform: uppercase; font-weight: 600; }
+        .kpi-value { font-family: 'JetBrains Mono', monospace; font-size: 18px; font-weight: 700; margin-top: 4px; }
+
+        /* Main Screen Layout */
+        .main-grid { display: grid; grid-template-columns: 320px 1fr 400px; gap: 16px; align-items: start; }
+        .glass-panel {
+            background: var(--panel-bg); backdrop-filter: blur(16px);
+            border: 1px solid var(--panel-border); border-radius: 12px; padding: 16px;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+        }
+
+        .panel-heading {
+            display: flex; justify-content: space-between; align-items: center;
+            margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--panel-border);
+        }
+
+        .panel-title {
+            font-family: 'Space Grotesk', sans-serif; font-size: 12px; font-weight: 700;
+            text-transform: uppercase; color: var(--text-muted); display: flex; align-items: center; gap: 8px;
+        }
+
+        .title-accent { width: 4px; height: 12px; background: var(--neon-cyan); border-radius: 2px; }
+
+        .cyber-btn {
+            background: linear-gradient(135deg, var(--neon-cyan), #0284c7); color: #000;
+            font-family: 'Space Grotesk', sans-serif; font-weight: 700; font-size: 11px;
+            text-transform: uppercase; border: none; padding: 8px 12px; border-radius: 6px;
+            cursor: pointer; width: 100%; margin-top: 6px; transition: all 0.2s ease;
+        }
+        .cyber-btn:hover { transform: translateY(-2px); box-shadow: 0 4px 15px rgba(0, 240, 255, 0.4); }
+
+        .attack-btn { background: linear-gradient(135deg, var(--critical-crimson), #b91c1c); color: white; }
+        .export-btn { background: linear-gradient(135deg, var(--emerald-green), #047857); color: #000; margin-top: 0; padding:6px 12px; width:auto; }
+        .real-fw-btn { background: linear-gradient(135deg, var(--warning-amber), #d97706); color: #000; margin-top: 8px; font-size: 10px; }
+        .unblock-btn { background: linear-gradient(135deg, var(--emerald-green), #059669); color: #000; margin-top: 6px; font-size: 10px; }
+
+        .canvas-wrapper {
+            position: relative; width: 100%; height: 750px; border-radius: 8px; overflow: hidden;
+            background: radial-gradient(circle at center, #0b1120 0%, #050811 100%);
+            border: 1px solid rgba(0, 240, 255, 0.15);
+        }
+        #graph-canvas { width: 100%; height: 100%; display: block; cursor: pointer; }
+
+        .radar-sweep {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            border-radius: 8px; pointer-events: none;
+            background: conic-gradient(from 0deg at 50% 50%, rgba(0, 240, 255, 0.08) 0deg, transparent 60deg, transparent 360deg);
+            animation: sweep 6s linear infinite;
+        }
+        @keyframes sweep { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+        .legend-box {
+            position: absolute; bottom: 10px; left: 10px; background: rgba(7, 10, 17, 0.85);
+            padding: 6px 12px; border-radius: 6px; border: 1px solid var(--panel-border);
+            font-family: 'JetBrains Mono', monospace; font-size: 9px; display: flex; gap: 12px;
+        }
+        .legend-item { display: flex; align-items: center; gap: 4px; }
+        .legend-dot { width: 8px; height: 8px; border-radius: 50%; }
+
+        .threat-feed { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; height: 750px; }
+
+        @media (max-width: 1200px) {
+            .kpi-grid { grid-template-columns: repeat(4, 1fr); }
+            .main-grid { grid-template-columns: 1fr; }
+            .charts-grid { grid-template-columns: 1fr 1fr !important; }
+            .secondary-grid { grid-template-columns: 1fr; }
+            .canvas-wrapper { height: 550px; }
+            .threat-feed { height: 450px; }
+        }
+        @media (max-width: 720px) {
+            .kpi-grid { grid-template-columns: repeat(2, 1fr); }
+            .charts-grid { grid-template-columns: 1fr !important; }
+        }
+        .threat-card {
+            background: rgba(15, 23, 42, 0.6); border-left: 4px solid var(--text-muted);
+            border-radius: 6px; padding: 12px; font-size: 11px;
+        }
+        .threat-card.lvl-1 { border-left-color: var(--emerald-green); }
+        .threat-card.lvl-2 { border-left-color: var(--warning-amber); background: rgba(255, 183, 0, 0.04); }
+        .threat-card.lvl-3 { border-left-color: var(--critical-crimson); background: rgba(255, 0, 85, 0.08); }
+
+        /* MITRE ATT&CK Card Styles */
+        .mitre-section {
+            margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(79, 195, 247, 0.2);
+        }
+        .mitre-badge {
+            display: inline-block; background: rgba(79, 195, 247, 0.15);
+            border: 1px solid var(--mitre-blue); border-radius: 4px;
+            font-family: 'JetBrains Mono', monospace; font-size: 9px;
+            color: var(--mitre-blue); padding: 2px 6px; margin: 2px;
+        }
+        .mitre-confidence {
+            font-family: 'JetBrains Mono', monospace; font-size: 10px;
+            color: var(--emerald-green); font-weight: 700;
+        }
+        .mitre-rationale {
+            font-family: 'JetBrains Mono', monospace; font-size: 9px;
+            color: var(--text-muted); margin-top: 4px; line-height: 1.4;
+        }
+
+        .why-attack-box {
+            font-family: 'JetBrains Mono', monospace; background: rgba(0, 0, 0, 0.8);
+            border: 1px solid rgba(0, 240, 255, 0.3); border-radius: 6px; padding: 8px;
+            margin-top: 6px; font-size: 10px; color: #a5f3fc;
+        }
+
+        .why-title { font-family: 'Space Grotesk', sans-serif; font-weight: 700; color: var(--neon-cyan); margin-bottom: 4px; text-transform: uppercase; }
+
+        .cmd-box {
+            font-family: 'JetBrains Mono', monospace; background: #000; color: var(--emerald-green);
+            padding: 6px; border-radius: 4px; font-size: 9px; margin-top: 4px; word-break: break-all;
+        }
+
+        .sparkline-canvas { width: 100%; height: 45px; margin-top: 4px; border-radius: 6px; background: rgba(0,0,0,0.4); }
+
+        /* Secondary Row Layout */
+        .secondary-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; }
+
+        .stat-table { width: 100%; border-collapse: collapse; font-family: 'JetBrains Mono', monospace; font-size: 10px; }
+        .stat-table td, .stat-table th { padding: 5px 8px; border-bottom: 1px solid rgba(255,255,255,0.05); text-align: left; }
+        .stat-table th { color: var(--text-muted); text-transform: uppercase; font-size: 9px; }
+
+        /* System Health Grid */
+        .health-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+        .health-pill { background: rgba(15, 23, 42, 0.6); border: 1px solid var(--panel-border); border-radius: 6px; padding: 6px 8px; font-family: 'JetBrains Mono', monospace; font-size: 9px; display: flex; align-items: center; justify-content: space-between; }
+        .health-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--emerald-green); box-shadow: 0 0 6px var(--emerald-green); }
+        .health-dot.offline { background: var(--warning-amber); box-shadow: 0 0 6px var(--warning-amber); }
+
+        /* Node Inspector Modal Drawer */
+        .drawer-modal {
+            display: none; position: fixed; top: 80px; right: 20px; width: 320px;
+            background: rgba(15, 23, 42, 0.95); backdrop-filter: blur(20px);
+            border: 1px solid var(--neon-cyan); border-radius: 10px; padding: 14px;
+            box-shadow: 0 0 25px rgba(0, 240, 255, 0.3); z-index: 2000;
+            font-family: 'JetBrains Mono', monospace; font-size: 10px;
+        }
+        .drawer-close { float: right; cursor: pointer; color: var(--critical-crimson); font-weight: 700; }
+        /* Light Theme Styles */
+        body.light-theme {
+            --bg-obsidian: #f8fafc;
+            --panel-bg: rgba(255, 255, 255, 0.95);
+            --panel-border: rgba(203, 213, 225, 0.85);
+            --text-main: #0f172a;
+            --text-muted: #475569;
+            --text-strong: #0f172a;
+            --surface-sub: #f1f5f9;
+            --surface-input: #ffffff;
+            background-color: var(--bg-obsidian);
+            color: var(--text-main);
+            background-image: none;
+        }
+        body.light-theme .health-pill { background: #f1f5f9; color: #0f172a; }
+        body.light-theme .threat-card { background: #f8fafc; color: #0f172a; }
+        body.light-theme .why-attack-box { background: #f1f5f9; color: #0f172a; border-color: #0284c7; }
+        body.light-theme header {
+            background: rgba(255, 255, 255, 0.95);
+            border-bottom: 1px solid rgba(0, 180, 216, 0.3);
+        }
+        body.light-theme h1 {
+            background: linear-gradient(90deg, #0f172a, #0284c7);
+            -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+        }
+        body.light-theme .kpi-tile { background: #ffffff; border-color: #e2e8f0; }
+        body.light-theme .glass-panel { background: #ffffff; border-color: #cbd5e1; box-shadow: 0 4px 16px rgba(0,0,0,0.06); }
+        body.light-theme .cmd-box { background: #0f172a; color: #38bdf8; }
+        body.light-theme .modal-dialog { background: #ffffff; color: #0f172a; border-color: #0284c7; }
+        body.light-theme .drawer-modal { background: #ffffff; color: #0f172a; border-color: #0284c7; }
+
+        /* Modal Backdrops & Dialogs */
+        .modal-backdrop {
+            display: none; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh;
+            background: rgba(0, 0, 0, 0.75); backdrop-filter: blur(8px);
+            z-index: 5000; justify-content: center; align-items: center;
+        }
+        .modal-dialog {
+            background: #0b1120; border: 1px solid var(--neon-cyan);
+            border-radius: 12px; width: 90%; max-width: 650px; max-height: 85vh;
+            display: flex; flex-direction: column; overflow: hidden;
+            box-shadow: 0 0 35px rgba(0, 240, 255, 0.35);
+        }
+        .modal-header {
+            padding: 12px 18px; border-bottom: 1px solid var(--panel-border);
+            display: flex; justify-content: space-between; align-items: center;
+            background: rgba(15, 23, 42, 0.9);
+        }
+        .modal-title { font-family: 'Space Grotesk', sans-serif; font-size: 13px; font-weight: 700; color: var(--neon-cyan); }
+        .modal-body { padding: 16px; overflow-y: auto; font-family: 'JetBrains Mono', monospace; font-size: 11px; }
+        .modal-footer { padding: 12px 18px; border-top: 1px solid var(--panel-border); display: flex; justify-content: flex-end; gap: 10px; background: rgba(15, 23, 42, 0.9); }
+        .graph-zoom-btn {
+            width: 28px; height: 28px; padding: 0; display: flex; align-items: center; justify-content: center;
+            font-size: 13px; margin: 0; background: rgba(15,23,42,0.9); border: 1px solid var(--panel-border);
+            color: var(--neon-cyan); cursor: pointer; border-radius: 4px; transition: all 0.2s;
+        }
+        .graph-zoom-btn:hover { background: rgba(0, 240, 255, 0.2); border-color: var(--neon-cyan); }
+    </style>
+</head>
+<body>
+
+    <div id="conn-banner" style="display:none; background:#e11d48; color:white; text-align:center; padding:6px 12px; font-weight:700; font-family:'JetBrains Mono',monospace; font-size:11px; z-index:9999; border-bottom:1px solid #ff4d7d;">
+        ⚠️ LIVE CONNECTION INTERRUPTED — RETRYING AUTOMATIC RECONNECTION...
+    </div>
+
+    <header>
+        <div class="brand-container">
+            <div class="brand-badge">C</div>
+            <div>
+                <h1>CYBERGRAPH COMMAND CENTER</h1>
+                <div class="sub-tag">Explainable AI-Powered Network Threat Detection & Response</div>
+            </div>
+        </div>
+        <div class="brand-container">
+            <div class="data-source-badge" id="ds-badge">● DATA SOURCE: INITIALIZING NETWORK MONITOR...</div>
+            <button class="cyber-btn" id="btn-open-block-history" style="background:rgba(255, 0, 85, 0.2); border:1px solid var(--critical-crimson); color:var(--critical-crimson); font-size:10px; padding:6px 10px; margin:0; width:auto;" aria-label="Open Firewall Block History">🛡️ FIREWALL BLOCKS</button>
+            <button class="cyber-btn" id="btn-admin-auth" style="background:rgba(124, 58, 237, 0.2); border:1px solid var(--electric-purple); color:var(--electric-purple); font-size:10px; padding:6px 10px; margin:0; width:auto;" aria-label="Admin Authentication">🔑 ADMIN AUTH</button>
+            <select id="export-format-select" aria-label="Export report format" style="background:var(--surface-input); border:1px solid var(--panel-border); color:var(--text-main); border-radius:6px; padding:5px 8px; font-size:10px; font-family:'JetBrains Mono',monospace;">
+                <option value="html">HTML</option>
+                <option value="csv">CSV</option>
+                <option value="json">JSON</option>
+            </select>
+            <button class="cyber-btn export-btn" id="btn-export-report" aria-label="Export Audit Report">Export Audit Report</button>
+            <button class="cyber-btn" id="btn-fw-mode" style="background:rgba(16,185,129,0.15); border:1px solid var(--emerald-green); color:var(--emerald-green); font-size:10px; padding:6px 10px; margin:0; width:auto;" aria-label="Firewall mode (click to change)" title="Firewall mode: dry-run never touches the OS firewall">&#128274; FIREWALL: DRY-RUN</button>
+            <button class="cyber-btn" id="btn-theme-toggle" style="background:rgba(255,255,255,0.08); border:1px solid var(--panel-border); color:var(--text-main); font-size:10px; padding:6px 10px; margin:0; width:auto;" aria-label="Toggle Theme">🌓 THEME</button>
+        </div>
+    </header>
+
+    <div class="dashboard-container">
+        <!-- ROW 1: KPI Cards -->
+        <div class="kpi-grid">
+            <div class="kpi-tile">
+                <div class="kpi-caption">Total Flows</div>
+                <div class="kpi-value" id="val-total">0</div>
+            </div>
+            <div class="kpi-tile">
+                <div class="kpi-caption">Level 1 (Normal)</div>
+                <div class="kpi-value" style="color: var(--emerald-green);" id="val-l1">0</div>
+            </div>
+            <div class="kpi-tile">
+                <div class="kpi-caption">Level 2 (Suspicious)</div>
+                <div class="kpi-value" style="color: var(--warning-amber);" id="val-l2">0</div>
+            </div>
+            <div class="kpi-tile">
+                <div class="kpi-caption">Level 3 (Critical)</div>
+                <div class="kpi-value" style="color: var(--critical-crimson);" id="val-l3">0</div>
+            </div>
+            <div class="kpi-tile">
+                <div class="kpi-caption">Active Hosts</div>
+                <div class="kpi-value" style="color: var(--neon-cyan);" id="val-hosts">0</div>
+            </div>
+            <div class="kpi-tile">
+                <div class="kpi-caption">Active Services</div>
+                <div class="kpi-value" style="color: var(--electric-purple);" id="val-services">0</div>
+            </div>
+            <div class="kpi-tile" title="Combined XGBoost, Autoencoder, Fusion & Temporal GNN threat score [0.0 = Benign, 1.0 = Critical]">
+                <div class="kpi-caption">Current Threat Score &#9432;</div>
+                <div class="kpi-value" style="color: var(--warning-amber);" id="val-risk">0.05</div>
+            </div>
+            <div class="kpi-tile" title="End-to-end flow inspection and GNN inference latency in milliseconds">
+                <div class="kpi-caption">Detection Latency &#9432;</div>
+                <div class="kpi-value" style="color: var(--emerald-green);" id="val-lat">0.00 ms</div>
+            </div>
+        </div>
+
+        <!-- MAIN SCREEN LAYOUT -->
+        <div class="main-grid">
+            <!-- Left Panel: Threat Intelligence Controls -->
+            <div class="glass-panel">
+                <div class="panel-heading">
+                    <span class="panel-title"><div class="title-accent"></div> Threat Intelligence Controls</span>
+                    <span style="font-family:'JetBrains Mono'; font-size:9px; color:var(--text-muted);" id="version-tag">STATE V: 1</span>
+                </div>
+
+                <!-- MITRE ATT&CK Panel -->
+                <div class="panel-heading" style="margin-top: 10px;">
+                    <span class="panel-title"><div class="title-accent" style="background: var(--mitre-blue);"></div> MITRE ATT&CK Mapping</span>
+                </div>
+                <div id="mitre-panel" style="font-family:'JetBrains Mono', monospace; font-size:9px; color:var(--text-muted);">
+                    <div style="padding:4px;">Awaiting detection events...</div>
+                </div>
+
+                <button class="cyber-btn" id="btn-normal" style="background: linear-gradient(135deg, var(--emerald-green), #047857); color: #000;">Live Wi-Fi (Auto-Detect)</button>
+                <button class="cyber-btn" id="btn-offline" style="background: linear-gradient(135deg, #0284c7, #0369a1); color: #fff; margin-top: 6px;">Stream Offline Dataset</button>
+                <button class="cyber-btn attack-btn" id="btn-attack" style="margin-top: 6px;">Replay Attack Scenario</button>
+
+                <div class="panel-heading" style="margin-top: 10px;">
+                    <span class="panel-title"><div class="title-accent" style="background: var(--warning-amber);"></div> Risk Score Trend over Time</span>
+                </div>
+                <canvas id="sparkline-canvas" class="sparkline-canvas"></canvas>
+
+                <div class="panel-heading" style="margin-top: 14px;">
+                    <span class="panel-title"><div class="title-accent" style="background: var(--neon-cyan);"></div> Network Interface Status</span>
+                </div>
+                <div style="font-family:'JetBrains Mono', monospace; font-size:10px; color:var(--text-muted); line-height:1.6; background:var(--surface-sub); padding:10px; border-radius:6px;">
+                    Physical Hardware : <span style="color:var(--text-strong);" id="cap-iface">Scapy WinPcap Engine</span><br>
+                    Interface Status  : <span style="color:var(--emerald-green);" id="cap-status">ACTIVE</span><br>
+                    Live Packet Buffer: <span style="color:var(--neon-cyan);" id="cap-buf">0 Packets</span>
+                </div>
+
+                <div class="panel-heading" style="margin-top: 14px;">
+                    <span class="panel-title"><div class="title-accent" style="background: var(--emerald-green);"></div> Monitored Devices &amp; Access Requests</span>
+                </div>
+                <div style="font-family:'JetBrains Mono', monospace; font-size:10px; color:var(--text-muted); background:var(--surface-sub); padding:10px; border-radius:6px; max-height:220px; overflow-y:auto;" id="device-mgmt-panel">
+                    <div style="font-weight:700; color:var(--neon-cyan); margin-bottom:4px; font-size:9px;">AUTHORIZED DEVICES</div>
+                    <div id="auth-device-list" style="margin-bottom:8px;">Loading...</div>
+                    <div style="font-weight:700; color:var(--warning-amber); margin-bottom:4px; font-size:9px;">PENDING ACCESS REQUESTS</div>
+                    <div id="pending-device-list">None</div>
+                </div>
+            </div>
+
+            <!-- Center Panel: Large Live Bipartite Graph Radar -->
+            <div class="glass-panel">
+                <div class="panel-heading">
+                    <span class="panel-title" id="graph-panel-title"><div class="title-accent"></div> Live Bipartite Graph Radar (HOST ↔ SERVICE)</span>
+                </div>
+                <div class="canvas-wrapper">
+                    <div class="radar-sweep"></div>
+                    <div style="position:absolute; top:12px; right:12px; display:flex; gap:6px; z-index:15;">
+                        <button class="graph-zoom-btn" id="btn-zoom-in" title="Zoom In" aria-label="Zoom In">+</button>
+                        <button class="graph-zoom-btn" id="btn-zoom-out" title="Zoom Out" aria-label="Zoom Out">−</button>
+                        <button class="graph-zoom-btn" id="btn-zoom-reset" title="Reset View" aria-label="Reset View">⟲</button>
+                    </div>
+                    <canvas id="graph-canvas"></canvas>
+                    <div class="legend-box">
+                        <div class="legend-item"><div class="legend-dot" style="background:#00f0ff;"></div> HOST (Normal)</div>
+                        <div class="legend-item"><div class="legend-dot" style="background:#ffb700;"></div> HOST (Suspicious)</div>
+                        <div class="legend-item"><div class="legend-dot" style="background:#ff0055;"></div> HOST (Critical)</div>
+                        <div class="legend-item"><div class="legend-dot" style="background:#818cf8; border-radius:2px;"></div> GATEWAY</div>
+                        <div class="legend-item"><div class="legend-dot" style="background:#b026ff;"></div> SERVICE</div>
+                        <div class="legend-item"><div class="legend-dot" style="background:#ff8c00;"></div> EXTERNAL</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Right Panel: Threat Feed & SHAP XAI -->
+            <div class="glass-panel">
+                <div class="panel-heading">
+                    <span class="panel-title"><div class="title-accent" style="background: var(--critical-crimson);"></div> Threat Feed &amp; SHAP XAI</span>
+                    <span id="threat-feed-count" style="font-family:'JetBrains Mono',monospace; font-size:10px; color:var(--text-muted);">0 events</span>
+                </div>
+                <div style="display:flex; gap:6px; margin-bottom:8px; align-items:center;">
+                    <input id="alert-search" type="text" placeholder="Filter by IP / technique..." style="background:var(--surface-input); border:1px solid var(--panel-border); color:var(--text-main); border-radius:4px; padding:3px 8px; font-size:10px; flex:1; font-family:'JetBrains Mono',monospace;" aria-label="Filter alerts">
+                    <select id="alert-level-filter" style="background:var(--surface-input); border:1px solid var(--panel-border); color:var(--text-main); border-radius:4px; padding:3px 6px; font-size:10px; font-family:'JetBrains Mono',monospace;" aria-label="Alert level filter">
+                        <option value="ALL">All Levels</option>
+                        <option value="Level 3">L3 Critical</option>
+                        <option value="Level 2">L2 Suspicious</option>
+                        <option value="Level 1">L1 Normal</option>
+                    </select>
+                </div>
+                <div class="threat-feed" id="alert-feed">
+                    <!-- Injected via JS -->
+                </div>
+            </div>
+        </div>
+
+        <!-- CHARTS SECTION: Analytics, Top Attackers, Alerts Over Time, Flow Volume, MITRE Heatmap -->
+        <div class="charts-grid" style="display:grid; grid-template-columns: repeat(4, 1fr); gap: 16px;">
+            <!-- Chart 1: Alerts Over Time -->
+            <div class="glass-panel" style="display:flex; flex-direction:column;">
+                <div class="panel-heading">
+                    <span class="panel-title"><div class="title-accent" style="background:var(--warning-amber);"></div> Alerts Over Time</span>
+                    <span style="font-family:'JetBrains Mono'; font-size:9px; color:var(--text-muted);" id="alerts-time-summary">Real-Time Trajectory</span>
+                </div>
+                <div style="flex:1; min-height:160px; position:relative;">
+                    <canvas id="chart-alerts-time" style="width:100%; height:160px; display:block;"></canvas>
+                </div>
+            </div>
+
+            <!-- Chart 2: Top Attacker Entities -->
+            <div class="glass-panel" style="display:flex; flex-direction:column;">
+                <div class="panel-heading">
+                    <span class="panel-title"><div class="title-accent" style="background:var(--critical-crimson);"></div> Top Attacker Entities</span>
+                    <span style="font-family:'JetBrains Mono'; font-size:9px; color:var(--text-muted);" id="top-attackers-summary">Threat Frequency</span>
+                </div>
+                <div style="flex:1; min-height:160px; position:relative;">
+                    <canvas id="chart-top-attackers" style="width:100%; height:160px; display:block;"></canvas>
+                </div>
+            </div>
+
+            <!-- Chart 3: Flow Volume per Host -->
+            <div class="glass-panel" style="display:flex; flex-direction:column;">
+                <div class="panel-heading">
+                    <span class="panel-title"><div class="title-accent" style="background:var(--neon-cyan);"></div> Flow Volume per Host</span>
+                    <span style="font-family:'JetBrains Mono'; font-size:9px; color:var(--text-muted);" id="flow-volume-summary">Cumulative Flows</span>
+                </div>
+                <div style="flex:1; min-height:160px; position:relative;">
+                    <canvas id="chart-flow-volume" style="width:100%; height:160px; display:block;"></canvas>
+                </div>
+            </div>
+
+            <!-- Chart 4: MITRE ATT&CK Heatmap Matrix -->
+            <div class="glass-panel" style="display:flex; flex-direction:column;">
+                <div class="panel-heading">
+                    <span class="panel-title"><div class="title-accent" style="background:var(--mitre-blue);"></div> MITRE ATT&CK Heatmap</span>
+                    <span style="font-family:'JetBrains Mono'; font-size:9px; color:var(--text-muted);" id="mitre-heatmap-summary">Matrix Coverage</span>
+                </div>
+                <div id="mitre-heatmap-container" style="flex:1; min-height:160px; display:grid; grid-template-columns: repeat(3, 1fr); gap:6px; font-family:'JetBrains Mono',monospace; font-size:9px;">
+                    <!-- Dynamically rendered -->
+                </div>
+            </div>
+        </div>
+
+        <!-- ROW 3 & 4: Secondary Analytics & Firewall Controls -->
+        <div class="secondary-grid">
+            <!-- Temporal GNN Analytics -->
+            <div class="glass-panel">
+                <div class="panel-heading">
+                    <span class="panel-title"><div class="title-accent" style="background: var(--electric-purple);"></div> Temporal GNN Analytics</span>
+                </div>
+                <table class="stat-table">
+                    <tr><td>Sliding Graph Window</td><td style="color:var(--text-strong);">500 Flows</td></tr>
+                    <tr><td>Temporal Recurrent Unit</td><td style="color:var(--neon-cyan);">GRU (h_{t-1} &rarr; h_t)</td></tr>
+                    <tr><td>Node Memory State</td><td style="color:var(--emerald-green);" id="gnn-mem-state">Initializing...</td></tr>
+                    <tr><td>Temporal Convolution</td><td style="color:var(--text-strong);">HeteroBipartiteConv</td></tr>
+                    <tr><td>Graph Edge Classifier</td><td style="color:var(--electric-purple);">EdgeRiskClassifier</td></tr>
+                </table>
+            </div>
+
+            <!-- Real-Time Pipeline Latency Breakdown -->
+            <div class="glass-panel">
+                <div class="panel-heading">
+                    <span class="panel-title"><div class="title-accent" style="background: var(--emerald-green);"></div> Real-Time Pipeline Latency</span>
+                </div>
+                <div style="font-family:'JetBrains Mono', monospace; font-size:10px; color:var(--text-muted); line-height:1.6;">
+                    Capture Latency   : <span style="color:var(--text-strong);" id="lat-cap">0.00</span> ms<br>
+                    Feature Prep      : <span style="color:var(--text-strong);" id="lat-prep">0.00</span> ms<br>
+                    XGBoost / AE      : <span style="color:var(--text-strong);" id="lat-xgb">0.00</span> ms<br>
+                    Temporal GNN      : <span style="color:var(--text-strong);" id="lat-gnn">0.00</span> ms<br>
+                    Risk & Response   : <span style="color:var(--text-strong);" id="lat-resp">0.00</span> ms<br>
+                    <strong>Total Latency     : <span style="color:var(--emerald-green);" id="lat-tot">0.00</span> ms</strong>
+                </div>
+            </div>
+
+            <!-- System Health Grid -->
+            <div class="glass-panel">
+                <div class="panel-heading">
+                    <span class="panel-title"><div class="title-accent"></div> System Engine Health</span>
+                </div>
+                <div class="health-grid">
+                    <div class="health-pill">Packet Cap <div class="health-dot offline" id="health-capture"></div></div>
+                    <div class="health-pill">Flow Extr <div class="health-dot offline" id="health-flow_extractor"></div></div>
+                    <div class="health-pill">XGBoost <div class="health-dot offline" id="health-xgboost"></div></div>
+                    <div class="health-pill">Autoenc <div class="health-dot offline" id="health-autoencoder"></div></div>
+                    <div class="health-pill">Fusion <div class="health-dot offline" id="health-fusion"></div></div>
+                    <div class="health-pill">TempGraph <div class="health-dot offline" id="health-temporal_graph"></div></div>
+                    <div class="health-pill">GNN Model <div class="health-dot offline" id="health-gnn_model"></div></div>
+                    <div class="health-pill">SHAP XAI <div class="health-dot offline" id="health-shap_xai"></div></div>
+                    <div class="health-pill">AttackPath <div class="health-dot offline" id="health-attack_path"></div></div>
+                    <div class="health-pill">Firewall <div class="health-dot offline" id="health-firewall"></div></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Node Inspector Modal Drawer -->
+    <div id="inspector-modal" class="drawer-modal" role="dialog" aria-labelledby="insp-title">
+        <span class="drawer-close" id="btn-close-inspector" role="button" tabindex="0" aria-label="Close Inspector">✕ CLOSE</span>
+        <div style="font-family:'Space Grotesk'; font-size:13px; font-weight:700; color:var(--neon-cyan); margin-bottom:6px;" id="insp-title">NODE INSPECTOR</div>
+        <div><strong>Entity Type:</strong> <span id="insp-type" style="color:var(--electric-purple);">HOST</span></div>
+        <div style="margin-top:4px;"><strong>Entity Address:</strong> <span id="insp-addr">175.45.176.3</span></div>
+        <div style="margin-top:4px;"><strong>Threat Level:</strong> <span id="insp-level" style="color:var(--emerald-green);">NORMAL</span></div>
+        <div style="margin-top:4px;"><strong>Status:</strong> <span style="color:var(--emerald-green);" id="insp-status">MONITORED &amp; SECURED</span></div>
+        <div style="margin-top:10px; display:flex; gap:6px;" id="insp-actions">
+            <button class="cyber-btn attack-btn" style="padding:4px 8px; font-size:9px; margin:0; flex:1;" id="insp-btn-block">Block IP</button>
+            <button class="cyber-btn unblock-btn" style="padding:4px 8px; font-size:9px; margin:0; flex:1;" id="insp-btn-unblock">Unblock IP</button>
+        </div>
+    </div>
+
+    <!-- Firewall Block Confirmation Modal -->
+    <div id="firewall-confirm-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="fw-confirm-title">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <div class="modal-title" id="fw-confirm-title" style="color:var(--critical-crimson);">⚠️ OS FIREWALL ACTION CONFIRMATION</div>
+                <span class="drawer-close" id="btn-close-fw-modal" role="button" tabindex="0" aria-label="Close Modal">✕</span>
+            </div>
+            <div class="modal-body">
+                <p id="fw-confirm-lead" style="margin-bottom:10px; color:var(--text-main);">You are about to enforce a direct packet-level drop rule at the operating system kernel/firewall.</p>
+                <div id="fw-confirm-mode-note" style="margin-bottom:10px; padding:8px; border-radius:6px; font-weight:700; font-size:11px;"></div>
+                <div style="background:rgba(0,0,0,0.5); padding:10px; border-radius:6px; border:1px solid var(--panel-border); margin-bottom:12px;">
+                    <div><strong>Target IP:</strong> <span id="fw-confirm-ip" style="color:var(--critical-crimson); font-size:13px;"></span></div>
+                    <div style="margin-top:4px;"><strong>Command:</strong> <div id="fw-confirm-cmd" class="cmd-box"></div></div>
+                    <div style="margin-top:6px; color:var(--warning-amber); font-size:10px;">Note: On Windows, executing a real firewall rule may trigger a UAC Administrator elevation dialog.</div>
+                </div>
+                <div id="fw-confirm-status" style="display:none; padding:8px; border-radius:4px; font-weight:700;"></div>
+            </div>
+            <div class="modal-footer">
+                <button class="cyber-btn" id="btn-cancel-fw-block" style="width:auto; margin:0; background:rgba(255,255,255,0.1); color:white;">Cancel</button>
+                <button class="cyber-btn attack-btn" id="btn-do-real-block" style="width:auto; margin:0;">Execute Real OS Block</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Firewall Blocklist & History Modal -->
+    <div id="block-history-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="block-hist-title">
+        <div class="modal-dialog" style="max-width:750px;">
+            <div class="modal-header">
+                <div class="modal-title" id="block-hist-title">🛡️ FIREWALL ACTIVE BLOCKS &amp; AUDIT HISTORY</div>
+                <span class="drawer-close" id="btn-close-block-history-x" role="button" tabindex="0" aria-label="Close Modal">✕</span>
+            </div>
+            <div class="modal-body">
+                <div style="margin-bottom:16px;">
+                    <div style="font-weight:700; color:var(--critical-crimson); margin-bottom:6px; text-transform:uppercase;">Currently Blocked Entities (<span id="blocked-count">0</span>)</div>
+                    <div id="blocked-ips-container" style="max-height:140px; overflow-y:auto; background:rgba(0,0,0,0.4); border:1px solid var(--panel-border); border-radius:6px; padding:8px;">
+                        <span style="color:var(--text-muted);">No blocked IPs currently active.</span>
+                    </div>
+                </div>
+                <div>
+                    <div style="font-weight:700; color:var(--neon-cyan); margin-bottom:6px; text-transform:uppercase;">Firewall Action Audit Log</div>
+                    <div style="max-height:220px; overflow-y:auto; background:rgba(0,0,0,0.4); border:1px solid var(--panel-border); border-radius:6px;">
+                        <table class="stat-table" id="fw-audit-table">
+                            <thead>
+                                <tr><th>Time</th><th>Action</th><th>Target IP</th><th>Mode</th><th>Status</th></tr>
+                            </thead>
+                            <tbody id="fw-audit-tbody">
+                                <tr><td colspan="5" style="color:var(--text-muted); text-align:center;">No actions logged yet.</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="cyber-btn" id="btn-close-block-history" style="width:auto; margin:0; background:rgba(255,255,255,0.1); color:white;">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Admin Authentication Modal -->
+    <div id="admin-auth-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="admin-auth-title">
+        <div class="modal-dialog" style="max-width:480px;">
+            <div class="modal-header">
+                <div class="modal-title" id="admin-auth-title" style="color:var(--electric-purple);">🔑 ADMINISTRATOR AUTHENTICATION</div>
+                <span class="drawer-close" id="btn-close-admin-auth-x" role="button" tabindex="0" aria-label="Close Modal">✕</span>
+            </div>
+            <div class="modal-body">
+                <p style="margin-bottom:12px; color:var(--text-main);">Authenticate administrator credentials to authorize OS firewall drops, approve devices, and switch pipeline operational modes.</p>
+                <div style="margin-bottom:12px;">
+                    <label for="admin-token-input" style="display:block; font-size:10px; color:var(--text-muted); margin-bottom:4px; font-weight:700;">ADMIN ACCESS TOKEN / PASSWORD</label>
+                    <input id="admin-token-input" type="password" placeholder="Enter token from server startup console..." style="width:100%; background:rgba(0,0,0,0.6); border:1px solid var(--panel-border); color:white; border-radius:6px; padding:8px 10px; font-family:'JetBrains Mono',monospace; font-size:11px;" aria-label="Admin token input">
+                </div>
+                <div id="admin-auth-status" style="display:none; padding:8px 10px; border-radius:6px; font-size:10px; margin-bottom:10px;"></div>
+                <div style="background:rgba(0,0,0,0.3); border:1px solid var(--panel-border); border-radius:6px; padding:10px; font-size:10px; line-height:1.6;">
+                    <div><strong>Session Status:</strong> <span id="admin-session-badge" style="color:var(--warning-amber);">Checking...</span></div>
+                    <div><strong>Client IP:</strong> <span id="admin-client-ip" style="color:var(--neon-cyan);">-</span></div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="cyber-btn" id="btn-admin-logout" style="width:auto; margin:0; background:rgba(255,0,85,0.2); border:1px solid var(--critical-crimson); color:var(--critical-crimson); display:none;">Log Out</button>
+                <button class="cyber-btn" id="btn-close-admin-auth" style="width:auto; margin:0; background:rgba(255,255,255,0.1); color:white;">Cancel</button>
+                <button class="cyber-btn" id="btn-do-admin-login" style="width:auto; margin:0; background:linear-gradient(135deg, var(--electric-purple), #7c3aed); color:white;">Authenticate</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/js/app.js"></script>
+</body>
+</html>

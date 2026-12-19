@@ -302,8 +302,9 @@ def _merge_threat_graph_window(graph_nodes, graph_edges, events, source_type):
             is_l2 = (not is_l3) and (risk >= RISK_L1_MAX)
 
         is_elevated = is_l3 or is_l2
-        if node_type in ("EXTERNAL", "LAN_ENDPOINT") and not is_elevated:
-            continue  # do NOT add external or unknown LAN nodes for benign Level-1 traffic
+        is_dataset_source = source_type in ("OFFLINE_DATASET", "DATASET_REPLAY")
+        if node_type in ("EXTERNAL", "LAN_ENDPOINT") and not is_elevated and not is_dataset_source:
+            continue  # do NOT add external or unknown LAN nodes for benign Level-1 live traffic
 
         if node_type == "HOST":
             source_label = source_ip
@@ -586,6 +587,7 @@ def _csrf_valid():
 
 # --- Server-Authoritative Shared State & Thread Lock ---
 state_lock = threading.RLock()
+_gnn_lock = threading.Lock()
 pipeline_thread_started = False
 stream_cursor = 0
 attack_stream_cursor = 0
@@ -629,6 +631,15 @@ shared_state = {
     "graph_nodes": [],
     "graph_edges": [],
     "correlation_intel": [],
+    "dataset_stats": {
+        "packets": 0,
+        "flows": 0,
+        "risk_tiers": {"NORMAL": 0, "LOW": 0, "MEDIUM": 0, "HIGH": 0, "CRITICAL": 0},
+        "predicted_categories": {},
+        "dataset_categories": {},
+        "active_l2_window": 0,
+        "active_l3_window": 0,
+    },
     "server_status": {
         "capture_active": False,
         "processing_thread_alive": False,
@@ -1796,9 +1807,16 @@ async function unblockIp(targetIp) {
             }
 
             if (data.stats.live_buffer_count !== undefined) {
-                const pktCount = (capture && capture.packets !== undefined) ? capture.packets : data.stats.live_buffer_count;
-                const flowCount = (capture && capture.flows_finalized !== undefined) ? capture.flows_finalized : data.stats.live_buffer_count;
-                document.getElementById('cap-buf').innerText = `${pktCount} Packets · ${flowCount} Flows`;
+                const isDatasetMode = (data.mode === 'offline' || data.mode === 'attack');
+                if (isDatasetMode && data.dataset_stats) {
+                    const dsPkts = Number(data.dataset_stats.packets || 0);
+                    const dsFlows = Number(data.dataset_stats.flows || 0);
+                    document.getElementById('cap-buf').innerText = `${dsPkts} Packets · ${dsFlows} Flows`;
+                } else {
+                    const pktCount = (capture && capture.packets !== undefined) ? capture.packets : data.stats.live_buffer_count;
+                    const flowCount = (capture && capture.flows_finalized !== undefined) ? capture.flows_finalized : data.stats.live_buffer_count;
+                    document.getElementById('cap-buf').innerText = `${pktCount} Packets · ${flowCount} Flows`;
+                }
             }
 
             if (data.mode === 'attack') {
@@ -1881,9 +1899,28 @@ async function unblockIp(targetIp) {
                 ...(data.evals || []),
                 ...(data.synthetic_evals || [])
             ];
+            const mitrePanel = document.getElementById('mitre-panel');
+            if (mitrePanel) {
+                const mCounts = {};
+                allEvents.forEach(ev => {
+                    (ev.mitre_mappings || []).forEach(m => {
+                        if (m && m.technique_id) {
+                            const key = `${m.technique_id} ${m.technique_name || ''}`.trim();
+                            mCounts[key] = (mCounts[key] || 0) + 1;
+                        }
+                    });
+                });
+                const mEntries = Object.entries(mCounts).sort((a, b) => b[1] - a[1]);
+                mitrePanel.innerHTML = mEntries.length
+                    ? mEntries.map(([label, cnt]) => `<div style="padding:2px 4px;">${escapeHtml(label)} · ${cnt}×</div>`).join('')
+                    : '<div style="padding:4px;">No mapped techniques in current window.</div>';
+            }
+            const isDatasetView = (data.mode === 'offline' || data.mode === 'attack');
             const elevatedEvents = allEvents.filter(ev => !(ev.level && ev.level.includes('Level 1')));
             const normalEvents = allEvents.filter(ev => ev.level && ev.level.includes('Level 1'));
-            const displayEvents = elevatedEvents.length > 0 ? elevatedEvents : normalEvents.slice(0, 3);
+            const displayEvents = isDatasetView
+                ? allEvents.slice(0, 25)
+                : (elevatedEvents.length > 0 ? elevatedEvents : normalEvents.slice(0, 3));
             displayEvents.forEach(ev => {
                 const isNormal = ev.level && ev.level.includes('Level 1');
                 const isSynthetic = ev.source_type === 'SYNTHETIC_FLOW';
@@ -1912,7 +1949,7 @@ async function unblockIp(targetIp) {
                     <div style="color:var(--neon-cyan); font-size:9px;">SOURCE: ${escapeHtml(ev.source_type || 'UNKNOWN')}${ev.incident_id ? ' · ID: ' + escapeHtml(ev.incident_id) : ''}</div>
                     <div><strong>Src:</strong> ${escapeHtml(ev.source_host || 'unknown')} &rarr; <strong>Dst:</strong> ${escapeHtml(ev.target_service || 'unknown')}</div>
                     <div style="font-size:9px;color:var(--text-muted);">${endpointDetails}</div>
-                    <div style="font-size:9px;color:var(--text-muted);">ATTACK: ${escapeHtml(ev.attack_type || 'Unknown')} · SEEN ${Number(ev.occurrences || 1)}×</div>
+                    <div style="font-size:9px;color:var(--text-muted);">TIER: ${escapeHtml(ev.risk_tier || (isNormal ? 'NORMAL' : 'CRITICAL'))} · ATTACK: ${escapeHtml(ev.attack_type || 'Unknown')}${ev.dataset_label ? ' · DATASET: ' + escapeHtml(ev.dataset_label) : ''} · SEEN ${Number(ev.occurrences || 1)}×</div>
                     <div style="font-size:9px;color:var(--text-muted);">${escapeHtml(timestampText)} · ${escapeHtml(confidenceDetails || 'model confidence unavailable')}</div>
                     <div style="margin-top:4px; color:var(--text-muted);">${escapeHtml(ev.summary || '')}</div>
                 `;
@@ -1926,8 +1963,16 @@ async function unblockIp(targetIp) {
                         ? xai.why_this_attack_reasons : [];
                     const shapFeatures = Array.isArray(xai.shap_top_features)
                         ? xai.shap_top_features : [];
+                    const maxAbsShap = shapFeatures.reduce((m, [, v]) => Math.max(m, Math.abs(Number(v) || 0)), 0) || 1;
                     const shapHtml = shapFeatures.length
-                        ? `<div style="margin-top:4px;"><strong>SHAP top features</strong>${shapFeatures.map(([name, value]) => `<div>${escapeHtml(name)}: ${Number(value).toFixed(5)}</div>`).join('')}</div>`
+                        ? `<div style="margin-top:4px;"><strong>SHAP feature contributions</strong><div style="font-size:8px; color:var(--text-muted); margin-bottom:2px;">+ increases attack risk · − decreases attack risk</div>${shapFeatures.map(([name, value]) => {
+                            const v = Number(value) || 0;
+                            const signStr = (v >= 0 ? '+' : '') + v.toFixed(4);
+                            const pct = Math.max(6, Math.round((Math.abs(v) / maxAbsShap) * 100));
+                            const color = v >= 0 ? 'var(--critical-crimson)' : 'var(--emerald-green)';
+                            const dirLabel = v >= 0 ? '↑ attack' : '↓ benign';
+                            return `<div style="margin:2px 0; font-size:9px;"><div style="display:flex; justify-content:space-between; gap:6px;"><span>${escapeHtml(name)}</span><span style="color:${color}; font-weight:700;">${signStr} (${dirLabel})</span></div><div style="width:100%; height:3px; background:rgba(255,255,255,0.1); border-radius:2px; overflow:hidden;"><div style="width:${pct}%; height:100%; background:${color};"></div></div></div>`;
+                        }).join('')}</div>`
                         : '<div style="margin-top:4px;">SHAP unavailable for this event; no SHAP values shown.</div>';
                     html += `
                         <div class="why-attack-box">
@@ -1946,12 +1991,19 @@ async function unblockIp(targetIp) {
                     html += `<div class="mitre-section">`;
                     html += `<div style="color:var(--mitre-blue); font-weight:700; margin-bottom:4px;">MITRE ATT&CK Techniques Detected:</div>`;
                     ev.mitre_mappings.forEach(m => {
+                        const rulePct = (Number(m.rule_match_score ?? m.confidence ?? 0) * 100).toFixed(1);
+                        const mlProbHtml = (m.ml_probability !== undefined && m.ml_probability !== null)
+                            ? ` <span style="color:var(--text-muted); font-size:8px;">ML prob: ${(Number(m.ml_probability) * 100).toFixed(1)}%</span>`
+                            : '';
                         html += `<div style="margin:4px 0;">`;
-                        html += `<span class="mitre-badge">${m.technique_id}</span> `;
-                        html += `<span style="color:var(--text-main);">${m.technique_name}</span> `;
-                        html += `<span class="mitre-confidence">${(m.confidence*100).toFixed(1)}%</span>`;
+                        html += `<span class="mitre-badge">${escapeHtml(m.technique_id)}</span> `;
+                        html += `<span style="color:var(--text-main);">${escapeHtml(m.technique_name)}</span> `;
+                        html += `<span class="mitre-confidence">Rule match: ${rulePct}%</span>${mlProbHtml}`;
                         html += `</div>`;
-                        html += `<div class="mitre-rationale">${m.rationale || ''}</div>`;
+                        html += `<div class="mitre-rationale">${escapeHtml(m.rationale || '')}</div>`;
+                        if (Array.isArray(m.evidence) && m.evidence.length > 0) {
+                            html += `<div style="color:var(--text-muted); font-size:8px;">Evidence: ${escapeHtml(m.evidence.join(', '))}</div>`;
+                        }
                         if (m.tactic) {
                             html += `<div style="color:var(--text-muted); font-size:8px;">Tactic: ${m.tactic}</div>`;
                         }
@@ -2319,6 +2371,7 @@ def select_stream_batch(
     capture_available=False,
     capture_interface=None,
     capture_error=None,
+    include_benign_context=False,
 ):
     """Choose one explicit source; replay and offline modes never consume live flows."""
     captured_flows = captured_flows or []
@@ -2337,6 +2390,30 @@ def select_stream_batch(
         )
 
     if mode == "attack":
+        if include_benign_context:
+            if dataset.empty:
+                return "DATASET ATTACK REPLAY EMPTY (NF-UNSW-NB15)", 0, [], stream_position, 0
+            # Replay real chronological traffic (benign + attack progression)
+            # starting just before the first attack row so normal traffic is
+            # displayed alongside suspicious and malicious activity.
+            if replay_position == 0:
+                attack_positions = np.flatnonzero((dataset["label_enc"] == 1).to_numpy())
+                if len(attack_positions) == 0:
+                    return "DATASET ATTACK REPLAY EMPTY (NF-UNSW-NB15)", 0, [], stream_position, 0
+                first_atk_pos = int(attack_positions[0])
+                start = max(0, first_atk_pos - min(5, max(0, batch_size // 3)))
+            else:
+                start = replay_position if replay_position < len(dataset) else 0
+            end = min(start + batch_size, len(dataset))
+            next_position = 0 if end >= len(dataset) else end
+            return (
+                "DATASET ATTACK REPLAY (NF-UNSW-NB15)",
+                0,
+                dataset.iloc[start:end].to_dict(orient="records"),
+                stream_position,
+                next_position,
+            )
+
         attack_rows = dataset[dataset["label_enc"] == 1]
         if attack_rows.empty:
             return "DATASET ATTACK REPLAY EMPTY (NF-UNSW-NB15)", 0, [], stream_position, 0
@@ -2370,26 +2447,47 @@ def select_stream_batch(
 
 
 def _classify_attack_type(flow_rec):
-    """Heuristic attack type classification for correlation engine."""
-    xgb_prob = flow_rec.get("xgb_prob", 0.0)
-    ae_score = flow_rec.get("ae_score", 0.0)
-    fusion_score = flow_rec.get("fusion_score", 0.0)
-    dst_port = flow_rec.get("dst_port", 0)
-    pkt_count = flow_rec.get("pkt_count", 0)
-    duration = flow_rec.get("duration", 1.0)
+    """Heuristic attack type classification grounded in flow behavior.
 
-    if xgb_prob >= XGB_PROB_HIGH or ae_score >= AE_SCORE_HIGH:
-        return "Exploits"
-    elif pkt_count / max(duration, 0.001) > 500:
-        return "DoS"
-    elif dst_port in (21, 22, 23, 3389) and xgb_prob >= 0.4:
-        return "Reconnaissance"
-    elif dst_port in (4444, 5555, 31337):
-        return "Backdoor"
-    elif fusion_score >= 0.6 and ae_score >= 0.01:
-        return "Fuzzer"
-    else:
+    Checks specific behavioral signatures (DoS rate, Reconnaissance probing,
+    Backdoor C2 ports, Fuzzer anomaly) BEFORE falling back to generic 'Exploits'.
+    """
+    xgb_prob = float(flow_rec.get("xgb_prob", 0.0))
+    ae_score = float(flow_rec.get("ae_score", 0.0))
+    ae_mse = flow_rec.get("ae_mse")
+    ae_threshold = flow_rec.get("ae_threshold")
+    raw_ae_anomaly = bool(
+        ae_mse is not None
+        and ae_threshold is not None
+        and float(ae_mse) > float(ae_threshold)
+    )
+    fusion_score = float(flow_rec.get("fusion_score", 0.0))
+    dst_port = int(flow_rec.get("dst_port", 0) or 0)
+    pkt_count = float(flow_rec.get("pkt_count", 0) or 0.0)
+    byte_count = float(flow_rec.get("byte_count", 0) or 0.0)
+    duration = float(flow_rec.get("duration", 1.0) or 1.0)
+    duration_sec = duration / 1000.0 if duration > 10.0 else max(duration, 0.001)
+    pkt_rate = pkt_count / max(duration_sec, 0.001)
+
+    is_suspicious = (
+        xgb_prob >= 0.40
+        or fusion_score >= 0.35
+        or ae_score >= AE_SCORE_HIGH
+    )
+    if not is_suspicious:
         return "Normal"
+
+    if dst_port in (4444, 4445, 5555, 6666, 7777, 20001, 31337):
+        return "Backdoor"
+    if pkt_rate > 500 and pkt_count >= 50:
+        return "DoS"
+    if dst_port in (21, 22, 23, 111, 135, 139, 445, 1433, 3306, 3389, 5432, 8080) and pkt_count <= 8:
+        return "Reconnaissance"
+    if ae_score >= AE_SCORE_HIGH or raw_ae_anomaly:
+        return "Fuzzer"
+    if xgb_prob >= XGB_PROB_HIGH or fusion_score >= 0.75:
+        return "Exploits"
+    return "Analysis"
 
 
 def _lookup_geo(ip):
@@ -3371,8 +3469,9 @@ def _run_pipeline_cycle(batch_override=None, batch_source=None):
         }.get(mode, "LIVE_CAPTURE")
     )
     if gnn_stream is not None and graph_source_type != _active_gnn_source_type:
-        gnn_stream.reset()
-        _active_gnn_source_type = graph_source_type
+        with _gnn_lock:
+            gnn_stream.reset()
+            _active_gnn_source_type = graph_source_type
 
     capture_available = is_live_capture_available()
     recent_live = get_recent_live_flows(window_seconds=10.0)
@@ -3395,12 +3494,13 @@ def _run_pipeline_cycle(batch_override=None, batch_source=None):
                 capture_available=capture_available,
                 capture_interface=capture_snapshot.get("iface"),
                 capture_error=capture_snapshot.get("last_error"),
+                include_benign_context=(mode == "attack"),
             )
         )
-    if batch_override is None and mode == "attack":
-        now_ms = time.time() * 1000.0
+    if batch_override is None and mode in ("attack", "offline"):
         for r in batch_records:
-            r["timestamp"] = now_ms
+            if r.get("FLOW_START_MILLISECONDS") is not None and r.get("timestamp") is None:
+                r["timestamp"] = float(r["FLOW_START_MILLISECONDS"])
 
     evals = []
     host_risk_map = {}
@@ -3435,8 +3535,9 @@ def _run_pipeline_cycle(batch_override=None, batch_source=None):
             combined_risk = base_fusion  # default: GNN not available / no edges yet
 
             if gnn_stream is not None:
-                gnn_stream.ingest_flow(flow_rec)
-                probs, pyg_data, h_map, s_map, edge_prob_map = gnn_stream.evaluate_realtime_gnn_risk()
+                with _gnn_lock:
+                    gnn_stream.ingest_flow(flow_rec)
+                    probs, pyg_data, h_map, s_map, edge_prob_map = gnn_stream.evaluate_realtime_gnn_risk()
                 if len(probs) > 0:
                     gnn_result_available = True
                     edge_key = (
@@ -3518,8 +3619,12 @@ def _run_pipeline_cycle(batch_override=None, batch_source=None):
         eval_res = alert_engine.process_flow_eval(
             flow_rec, risk_score=combined_risk, snapshot=pyg_data,
             xgb_model=traffic_engine.xgb_model, bari_res=_bari,
-            node_type_resolver=resolve_node_type
+            node_type_resolver=resolve_node_type,
+            gnn_edge_risk=gnn_edge_risk,
         )
+        raw_ds_label = rec.get("Attack")
+        if graph_source_type in ("OFFLINE_DATASET", "DATASET_REPLAY") and raw_ds_label is not None:
+            eval_res["dataset_label"] = str(raw_ds_label).strip()
         authoritative_level = str(eval_res.get("level", "Level 1 — Normal"))
         correlation_risk_level = (
             "L3" if "Level 3" in authoritative_level
@@ -3767,10 +3872,14 @@ def _run_pipeline_cycle(batch_override=None, batch_source=None):
         else:
             edge_source_label = f"EXT:{clean_src}"
 
-        # Only add graph edges for authorized devices, gateway, pending, or elevated incident sources
+        # Only add graph edges for authorized devices, gateway, pending, elevated incident sources,
+        # or Level-1 flows in offline/replay dataset modes (so normal dataset traffic stays visible
+        # alongside suspicious/critical attacks without affecting live-capture device policy).
+        is_dataset_view = graph_source_type in ("OFFLINE_DATASET", "DATASET_REPLAY")
         should_render_edge = (
             src_node_type in ("HOST", "GATEWAY", "PENDING")
             or edge_level in ("CRITICAL", "SUSPICIOUS")
+            or is_dataset_view
         )
 
         if should_render_edge:
@@ -3998,7 +4107,9 @@ def _run_pipeline_cycle(batch_override=None, batch_source=None):
     )
 
     # Authoritative counter reconciliation:
-    # Ensure Level 2 / Level 3 counters and graph edges always agree.
+    # Keep per-batch KPI counters consistent with "Flows This Batch"
+    # (L1 + L2 + L3 reflects the active batch), while also recording
+    # retained-window L2/L3 counts and cumulative dataset stats separately.
     active_l2_keys = set()
     active_l3_keys = set()
     for ev in merged_events:
@@ -4015,11 +4126,11 @@ def _run_pipeline_cycle(batch_override=None, batch_source=None):
         elif "Level 2" in ev_lvl:
             active_l2_keys.add(ev_key)
 
-    final_l2_count = max(l2_count, len(active_l2_keys))
-    final_l3_count = max(l3_count, len(active_l3_keys))
+    final_l2_count = l2_count
+    final_l3_count = l3_count
 
     # Hard invariant: if Level 3 count is 0, there must NOT be any critical/red edges on the graph
-    if final_l3_count == 0:
+    if final_l3_count == 0 and graph_source_type not in ("OFFLINE_DATASET", "DATASET_REPLAY"):
         shared_graph_edges = [
             {**e, "level": "SUSPICIOUS", "color": "suspicious"}
             if (e.get("color") == "critical" or e.get("level") == "CRITICAL")
@@ -4027,9 +4138,29 @@ def _run_pipeline_cycle(batch_override=None, batch_source=None):
             for e in shared_graph_edges
         ]
 
+    # For offline/replay dataset views, display the current chronological batch
+    # edges (plus normal nodes) so the graph reflects actual event progression
+    # instead of accumulating 75 seconds of stale red edges.
+    if graph_source_type in ("OFFLINE_DATASET", "DATASET_REPLAY"):
+        batch_nodes, batch_edges = _merge_threat_graph_window(
+            [],
+            visible_edge_list[:25],
+            deduped_evals,
+            graph_source_type,
+        )
+        graph_nodes = batch_nodes
+        shared_graph_edges = batch_edges
+
     top_correlated = correlation_engine.get_top_correlated(top_n=5)
     avg_risk = float(np.mean(risk_scores)) if risk_scores else 0.05
     max_r = float(np.max(risk_scores)) if risk_scores else 0.05
+
+    batch_packets = 0
+    for rec in batch_records:
+        try:
+            batch_packets += int(float(rec.get("IN_PKTS", 0) or 0) + float(rec.get("OUT_PKTS", 0) or 0))
+        except (TypeError, ValueError):
+            pass
 
     with state_lock:
         s = shared_state["stats"]
@@ -4047,6 +4178,29 @@ def _run_pipeline_cycle(batch_override=None, batch_source=None):
         if len(s["risk_history"]) > 30:
             s["risk_history"].pop(0)
         s["last_latency_ms"] = last_lat
+
+        if graph_source_type in ("OFFLINE_DATASET", "DATASET_REPLAY"):
+            ds = shared_state.setdefault("dataset_stats", {
+                "packets": 0,
+                "flows": 0,
+                "risk_tiers": {"NORMAL": 0, "LOW": 0, "MEDIUM": 0, "HIGH": 0, "CRITICAL": 0},
+                "predicted_categories": {},
+                "dataset_categories": {},
+                "active_l2_window": 0,
+                "active_l3_window": 0,
+            })
+            ds["packets"] += batch_packets
+            ds["flows"] += len(evals)
+            for ev in evals:
+                tier_k = str(ev.get("risk_tier", "NORMAL")).upper()
+                ds["risk_tiers"][tier_k] = ds["risk_tiers"].get(tier_k, 0) + 1
+                pred_cat = str(ev.get("attack_type", "Unknown"))
+                ds["predicted_categories"][pred_cat] = ds["predicted_categories"].get(pred_cat, 0) + 1
+                raw_cat = ev.get("dataset_label")
+                if raw_cat:
+                    ds["dataset_categories"][raw_cat] = ds["dataset_categories"].get(raw_cat, 0) + 1
+            ds["active_l2_window"] = len(active_l2_keys)
+            ds["active_l3_window"] = len(active_l3_keys)
 
         shared_state["latencies"] = last_lat
         shared_state["pipeline_metrics"] = last_pipeline
@@ -4326,6 +4480,44 @@ def inject_synthetic_flows():
     })
 
 
+def _reset_mode_state(new_mode):
+    """Clear previous-mode transient events, graph nodes, and stats on mode change.
+
+    Preserves zero-trust device authorization state and blocked IP records.
+    """
+    global stream_cursor, attack_stream_cursor, _incident_external_nodes, _active_gnn_source_type
+    if new_mode == "attack":
+        attack_stream_cursor = 0
+    elif new_mode == "offline":
+        stream_cursor = 0
+    _incident_external_nodes.clear()
+    _active_gnn_source_type = None
+    if gnn_stream is not None:
+        with _gnn_lock:
+            gnn_stream.reset()
+    with state_lock:
+        shared_state["evals"] = []
+        shared_state["graph_nodes"] = []
+        shared_state["graph_edges"] = []
+        s = shared_state["stats"]
+        s["total_flows"] = 0
+        s["level1_normal"] = 0
+        s["level2_suspicious"] = 0
+        s["level3_critical"] = 0
+        s["current_risk"] = 0.05
+        s["peak_risk"] = 0.05
+        s["risk_history"] = [0.05]
+        shared_state["dataset_stats"] = {
+            "packets": 0,
+            "flows": 0,
+            "risk_tiers": {"NORMAL": 0, "LOW": 0, "MEDIUM": 0, "HIGH": 0, "CRITICAL": 0},
+            "predicted_categories": {},
+            "dataset_categories": {},
+            "active_l2_window": 0,
+            "active_l3_window": 0,
+        }
+
+
 @app.route("/api/set_mode", methods=["POST"])
 def set_mode():
     init_engines()
@@ -4333,6 +4525,7 @@ def set_mode():
     m = payload.get("mode", "normal")
     if m not in ("normal", "attack", "offline"):
         return jsonify({"status": "ERROR", "message": "Unsupported stream mode."}), 400
+    _reset_mode_state(m)
     with state_lock:
         shared_state["mode"] = m
         shared_state["state_version"] += 1
